@@ -47,6 +47,7 @@ import com.openrs.dash.data.PerformanceTimer
 import com.openrs.dash.data.VehicleState
 import com.openrs.dash.ui.anim.ShiftLightBar
 import com.openrs.dash.ui.anim.SparklineData
+import com.openrs.dash.ui.anim.scanLine
 import kotlin.math.roundToInt
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -94,7 +95,9 @@ import kotlin.math.roundToInt
 
     val scrollState = rememberScrollState()
 
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()
+        .then(if (vs.isConnected) Modifier.scanLine(accent, speedMs = 4000, alpha = 0.06f) else Modifier)
+    ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(scrollState).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -107,7 +110,8 @@ import kotlin.math.roundToInt
                 borderAccent = Warn.copy(alpha = 0.25f),
                 peak = "▲ ${"%.1f".format(vs.peakBoostPsi)}",
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                sparklineData = boostSpark.snapshot()
+                sparklineData = boostSpark.snapshot(),
+                valueFraction = (vs.boostKpa.toFloat() / 180f).coerceIn(0f, 1f)
             )
             HeroCard(
                 unit = "RPM", value = animRpmStr, label = "ENGINE",
@@ -115,7 +119,8 @@ import kotlin.math.roundToInt
                 borderAccent = Orange.copy(alpha = 0.2f),
                 peak = "▲ ${vs.peakRpm.toInt()}",
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                sparklineData = rpmSpark.snapshot()
+                sparklineData = rpmSpark.snapshot(),
+                valueFraction = (vs.rpm.toFloat() / 6800f).coerceIn(0f, 1f)
             )
             HeroCard(
                 unit = p.speedLabel, value = animSpeedStr, label = "SPEED",
@@ -123,7 +128,8 @@ import kotlin.math.roundToInt
                 borderAccent = accent.copy(alpha = 0.25f),
                 peak = "▲ ${p.displaySpeed(vs.peakSpeedKph)}",
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                sparklineData = speedSpark.snapshot()
+                sparklineData = speedSpark.snapshot(),
+                valueFraction = (vs.speedKph.toFloat() / 250f).coerceIn(0f, 1f)
             )
         }
 
@@ -335,8 +341,25 @@ import kotlin.math.roundToInt
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MonoLabel(odomLabel, 9.sp, Dim, letterSpacing = 0.15.sp)
-                MonoText(odomValue, 16.sp, if (vs.odometerKm >= 0) Frost else Dim)
+                AnimatedContent(
+                    targetState = odomLabel,
+                    transitionSpec = {
+                        fadeIn(tween(300)) togetherWith fadeOut(tween(300))
+                    },
+                    label = "odomLbl"
+                ) { label ->
+                    MonoLabel(label, 9.sp, Dim, letterSpacing = 0.15.sp)
+                }
+                AnimatedContent(
+                    targetState = odomValue,
+                    transitionSpec = {
+                        (slideInVertically { -it } + fadeIn(tween(300))) togetherWith
+                        (slideOutVertically { it } + fadeOut(tween(300)))
+                    },
+                    label = "odom"
+                ) { value ->
+                    MonoText(value, 16.sp, if (vs.odometerKm >= 0) Frost else Dim)
+                }
             }
             if (vs.odometerKm >= 0) {
                 MonoLabel("tap to toggle", 8.sp, Dim,
