@@ -46,7 +46,10 @@ import com.openrs.dash.data.VehicleState
 import com.openrs.dash.service.CanDataService
 import com.openrs.dash.ui.anim.EdgeShiftLight
 import com.openrs.dash.ui.anim.bloomGlow
-import com.openrs.dash.ui.trip.TripPage
+import com.openrs.dash.ui.anim.pressClick
+import com.openrs.dash.ui.trip.DrivePage
+import com.openrs.dash.update.UpdateManager
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.platform.LocalContext
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -73,18 +76,28 @@ class MainActivity : ComponentActivity() {
         val perms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
             perms.add(Manifest.permission.POST_NOTIFICATIONS)
-        if (perms.isNotEmpty()) permLauncher.launch(perms.toTypedArray()) else startSvc()
+        // Request location at startup for drive recording
+        perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        // BLE permissions when Bluetooth connection method is selected
+        if (AppSettings.getConnectionMethod(this) == "BLUETOOTH") {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                perms.add(Manifest.permission.BLUETOOTH_SCAN)
+                perms.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+        }
+        permLauncher.launch(perms.toTypedArray())
 
         setContent {
             val vs          by OpenRSDashApp.instance.vehicleState.collectAsState()
             val prefs       by UserPrefsStore.prefs.collectAsState()
             val debugLines  by OpenRSDashApp.instance.debugLines.collectAsState()
-            val tripState   by OpenRSDashApp.instance.tripState.collectAsState()
-            val pagerState  = rememberPagerState(pageCount = { 6 })
+            val driveState  by OpenRSDashApp.instance.driveState.collectAsState()
+            val pagerState  = rememberPagerState(pageCount = { 7 })
             val pagerScope  = rememberCoroutineScope()
             var settingsOpen    by remember { mutableStateOf(false) }
-            var showTripOverlay by remember { mutableStateOf(false) }
             var showCustomDash  by remember { mutableStateOf(false) }
+            var dockOpen        by remember { mutableStateOf(false) }
+            val isFw            by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
             val snackbarHostState = remember { SnackbarHostState() }
 
             // "Going live" connection sweep
@@ -104,6 +117,16 @@ class MainActivity : ComponentActivity() {
                 val lastSeen = AppSettings.getLastSeenVersion(whatsNewCtx)
                 val current = com.openrs.dash.BuildConfig.VERSION_NAME
                 mutableStateOf(lastSeen != current)
+            }
+
+            // Background update check — silent, non-intrusive
+            LaunchedEffect(Unit) {
+                UpdateManager.cleanupOldDownloads(whatsNewCtx)
+                UpdateManager.checkForUpdate(
+                    whatsNewCtx,
+                    channel = prefs.updateChannel,
+                    silent = true
+                )
             }
 
             val view = LocalView.current
@@ -136,12 +159,38 @@ class MainActivity : ComponentActivity() {
                                         onConnect    = { service?.startConnection() },
                                         onDisconnect = { service?.stopConnection() },
                                         onReconnect  = { service?.reconnect() },
-                                        onTrip       = { showTripOverlay = true }
+                                        driveState   = driveState,
+                                        onModeClick  = { dockOpen = !dockOpen }
                                     )
                                     TabBar(pagerState.currentPage, onSelect = { page ->
                                         pagerScope.launch { pagerState.animateScrollToPage(page) }
                                     })
+
+                                    // ── Quick Mode Dock ──────────────────
+                                    AnimatedVisibility(
+                                        visible = dockOpen,
+                                        enter = expandVertically(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        ) + fadeIn(),
+                                        exit = shrinkVertically(tween(200)) + fadeOut(tween(200))
+                                    ) {
+                                        DriveModeDock(
+                                            vs = vs,
+                                            canControl = isFw && vs.isConnected,
+                                            firmwareApi = service?.firmwareApi,
+                                            snackbarHostState = snackbarHostState,
+                                            onDismiss = { dockOpen = false }
+                                        )
+                                    }
+
                                     ConnectionBanner(vs)
+                                    WifiCoexistenceBanner()
+                                    // Auto-dismiss dock on tab change
+                                    LaunchedEffect(pagerState.currentPage) { dockOpen = false }
+
                                     HorizontalPager(
                                         state = pagerState,
                                         modifier = Modifier.weight(1f),
@@ -157,7 +206,8 @@ class MainActivity : ComponentActivity() {
                                             1 -> PowerPage(vs, prefs)
                                             2 -> ChassisPage(vs, prefs, onReset = { service?.resetPeaks() })
                                             3 -> TempsPage(vs, prefs)
-                                            4 -> DiagPage(
+                                            4 -> DrivePage(driveState, vs, prefs)
+                                            5 -> DiagPage(
                                                 debugLines,
                                                 vs,
                                                 onScanDtcs  = service?.let { svc -> { svc.scanDtcs() } },
@@ -169,7 +219,18 @@ class MainActivity : ComponentActivity() {
                                                 },
                                                 onResetSession = { service?.resetSession() }
                                             )
-                                            5 -> MorePage(vs, prefs, snackbarHostState, onSettings = { settingsOpen = true }, onCustomDash = { showCustomDash = true })
+                                            6 -> MorePage(vs, prefs, snackbarHostState, onSettings = { settingsOpen = true }, onCustomDash = { showCustomDash = true }, firmwareApi = service?.firmwareApi)
+                                        }
+                                        // Scrim overlay — tap to dismiss dock
+                                        if (dockOpen) {
+                                            Box(
+                                                Modifier.fillMaxSize()
+                                                    .background(Color.Black.copy(alpha = 0.12f))
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null
+                                                    ) { dockOpen = false }
+                                            )
                                         }
                                         }
                                     }
@@ -186,21 +247,6 @@ class MainActivity : ComponentActivity() {
                                     })
                                 }
                             }
-                        }
-
-                        AnimatedVisibility(
-                            visible = showTripOverlay,
-                            enter   = slideInVertically(initialOffsetY = { it }),
-                            exit    = slideOutVertically(targetOffsetY = { it })
-                        ) {
-                            TripPage(
-                                tripState    = tripState,
-                                vehicleState = vs,
-                                prefs        = prefs,
-                                onStartTrip  = { OpenRSDashApp.instance.tripRecorder.startTrip() },
-                                onEndTrip    = { OpenRSDashApp.instance.tripRecorder.stopTrip() },
-                                onDismiss    = { showTripOverlay = false }
-                            )
                         }
 
                         AnimatedVisibility(
@@ -275,7 +321,8 @@ class MainActivity : ComponentActivity() {
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onReconnect: () -> Unit,
-    onTrip: () -> Unit = {}
+    driveState: com.openrs.dash.data.DriveState = com.openrs.dash.data.DriveState(),
+    onModeClick: () -> Unit = {}
 ) {
     val accent = LocalThemeAccent.current
 
@@ -338,18 +385,31 @@ class MainActivity : ComponentActivity() {
                                 .background(connColor.copy(alpha = dotAlpha)))
                         }
                         MonoLabel(connLabel, 8.sp, connColor, FontWeight.Bold, 0.08.sp)
+                        // Bluetooth indicator when connected via BLE
+                        if (AppSettings.getConnectionMethod(LocalContext.current) == "BLUETOOTH") {
+                            MonoLabel("BT", 7.sp, connColor.copy(alpha = 0.6f), FontWeight.Bold, 0.05.sp)
+                        }
                     }
                 }
 
-                Box(
-                    Modifier.height(28.dp)
-                        .background(accent.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
-                        .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(6.dp))
-                        .clickable { onTrip() }
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    MonoLabel("TRIP", 9.sp, accent, FontWeight.Bold, 0.15.sp)
+                // REC indicator (visible when drive is recording, not paused)
+                if (driveState.isRecording && !driveState.isPaused) {
+                    val recAlpha by rememberInfiniteTransition(label = "headerRec").animateFloat(
+                        initialValue = 1f, targetValue = 0.2f,
+                        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+                        label = "headerRecAlpha"
+                    )
+                    Row(
+                        Modifier.height(28.dp)
+                            .background(Orange.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
+                            .border(1.dp, Orange.copy(alpha = 0.3f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(Orange.copy(alpha = recAlpha)))
+                        MonoLabel("REC", 8.sp, Orange, FontWeight.Bold, 0.1.sp)
+                    }
                 }
 
                 Box(
@@ -360,6 +420,16 @@ class MainActivity : ComponentActivity() {
                     contentAlignment = Alignment.Center
                 ) {
                     UIText("⚙", 13.sp, Mid)
+                    // Update-available badge dot
+                    if (UpdateManager.hasUpdate) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd)
+                                .offset(x = 2.dp, y = (-2).dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(Ok)
+                        )
+                    }
                 }
             }
         }
@@ -380,7 +450,37 @@ class MainActivity : ComponentActivity() {
             val eBrakeColor = if (vs.eBrake) Warn else Ok
             val fpsStr = if (vs.isConnected) "${vs.framesPerSecond.toInt()} FPS" else "—"
 
-            TeleCell("MODE", vs.driveMode.label.uppercase(), modeColor, Modifier.weight(1f))
+            // MODE cell — pulsing accent bar (matches tab indicator style)
+            val pulseT = rememberInfiniteTransition(label = "modeBar")
+            val barAlpha by pulseT.animateFloat(
+                initialValue = 0.3f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    tween(2000, easing = EaseInOut), RepeatMode.Reverse
+                ), label = "modeBarA"
+            )
+            Box(
+                Modifier.weight(1f)
+                    .defaultMinSize(minHeight = 44.dp)
+                    .pressClick { onModeClick() },
+                contentAlignment = Alignment.Center
+            ) {
+                TeleCell("MODE", vs.driveMode.label.uppercase(), modeColor, Modifier.fillMaxWidth())
+                // Accent bar + glow — same style as TabBar indicator, but pulsing
+                Box(Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.6f).height(2.dp)
+                    .background(modeColor.copy(alpha = barAlpha),
+                        RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+                )
+                Box(Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.7f).height(6.dp)
+                    .background(
+                        Brush.verticalGradient(listOf(
+                            modeColor.copy(alpha = 0.12f * barAlpha), Color.Transparent
+                        )),
+                        RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+                    )
+                )
+            }
             TeleDivider()
             TeleCell("ESC", vs.escStatus.label.uppercase(), escColor, Modifier.weight(1f))
             TeleDivider()
@@ -419,44 +519,102 @@ class MainActivity : ComponentActivity() {
         "◈" to "POWER",
         "◎" to "CHASSIS",
         "△" to "TEMPS",
+        "◉" to "MAP",
         "≡" to "DIAG",
         "☰" to "MORE"
     )
-    Row(
+    val tabCount = tabs.size
+    BoxWithConstraints(
         Modifier.fillMaxWidth()
             .background(Surf)
             .border(width = 1.dp, color = Brd, shape = RoundedCornerShape(0.dp))
             .height(52.dp)
     ) {
-        tabs.forEachIndexed { i, (icon, label) ->
-            val isActive = i == selected
-            Box(
-                Modifier.weight(1f).fillMaxHeight()
-                    .clickable { haptic.performHapticFeedback(HapticFeedbackType.Confirm); onSelect(i) }
-                    .background(if (isActive) accent.copy(alpha = 0.05f) else androidx.compose.ui.graphics.Color.Transparent),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    MonoLabel(icon, 13.sp, if (isActive) accent else Dim)
-                    Spacer(Modifier.height(2.dp))
-                    MonoLabel(label, 8.sp, if (isActive) accent else Dim, letterSpacing = 0.12.sp)
-                }
-                if (isActive) {
-                    Box(
-                        Modifier.align(Alignment.BottomCenter)
-                            .fillMaxWidth(0.6f).height(2.dp)
-                            .background(accent, RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
-                    )
-                    Box(
-                        Modifier.align(Alignment.BottomCenter)
-                            .fillMaxWidth(0.7f).height(6.dp)
-                            .background(
-                                Brush.verticalGradient(listOf(accent.copy(alpha = 0.12f), Color.Transparent)),
-                                RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
-                            )
-                    )
+        val tabWidth = maxWidth / tabCount
+        // Sliding neon indicator
+        val indicatorOffset by animateDpAsState(
+            targetValue = tabWidth * selected,
+            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            label = "tabSlide"
+        )
+        Row(Modifier.fillMaxSize()) {
+            tabs.forEachIndexed { i, (icon, label) ->
+                val isActive = i == selected
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
+                        .clickable { haptic.performHapticFeedback(HapticFeedbackType.Confirm); onSelect(i) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        MonoLabel(icon, 13.sp, if (isActive) accent else Dim)
+                        Spacer(Modifier.height(2.dp))
+                        MonoLabel(label, 8.sp, if (isActive) accent else Dim, letterSpacing = 0.12.sp)
+                    }
                 }
             }
+        }
+        // Sliding accent bar + glow
+        Box(
+            Modifier.offset(x = indicatorOffset)
+                .width(tabWidth).align(Alignment.BottomStart)
+        ) {
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.6f).height(2.dp)
+                    .background(accent, RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
+            )
+            Box(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth(0.7f).height(6.dp)
+                    .background(
+                        Brush.verticalGradient(listOf(accent.copy(alpha = 0.12f), Color.Transparent)),
+                        RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+                    )
+            )
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// WIFI COEXISTENCE BANNER — warns when BLE is active but phone is on WiFi
+// ═══════════════════════════════════════════════════════════════════════════
+@Composable
+private fun WifiCoexistenceBanner() {
+    val ctx = LocalContext.current
+    if (AppSettings.getConnectionMethod(ctx) != "BLUETOOTH") return
+
+    val cm = remember { ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager }
+    val wifiConnected = remember {
+        val network = cm.activeNetwork
+        val caps = if (network != null) cm.getNetworkCapabilities(network) else null
+        caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
+    }
+    var dismissed by remember { mutableStateOf(false) }
+
+    AnimatedVisibility(
+        visible = wifiConnected && !dismissed,
+        enter = expandVertically() + fadeIn(),
+        exit  = shrinkVertically() + fadeOut()
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .background(Warn.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                .border(1.dp, Warn.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            MonoLabel(
+                "WiFi connected — internet may be blocked. Forget adapter WiFi for best BLE experience.",
+                8.sp, Warn, letterSpacing = 0.05.sp,
+                modifier = Modifier.align(Alignment.CenterStart).padding(end = 24.dp)
+            )
+            MonoLabel(
+                "\u2715", 12.sp, Dim,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .clickable { dismissed = true }
+            )
         }
     }
 }
@@ -475,9 +633,15 @@ private fun ConnectionBanner(vs: VehicleState) {
     }
 
     val adapterType = AppSettings.getAdapterType(ctx)
-    val host = AppSettings.getHost(ctx)
-    val port = AppSettings.getPort(ctx)
-    val adapterLabel = if (adapterType == "MEATPI") "MeatPi Pro" else "WiCAN"
+    val connMethod = AppSettings.getConnectionMethod(ctx)
+    val adapterLabel = if (adapterType == "MEATPI_PRO") "MeatPi Pro" else "MeatPi USB"
+    val addressLabel: String
+    if (connMethod == "BLUETOOTH") {
+        val name = AppSettings.getBleDeviceName(ctx) ?: "BLE"
+        addressLabel = "BT — $name"
+    } else {
+        addressLabel = "${AppSettings.getHost(ctx)}:${AppSettings.getPort(ctx)}"
+    }
 
     AnimatedVisibility(
         visible = !vs.isConnected && !dismissed,
@@ -493,7 +657,7 @@ private fun ConnectionBanner(vs: VehicleState) {
                 .padding(horizontal = 10.dp, vertical = 8.dp)
         ) {
             MonoLabel(
-                "$adapterLabel  —  $host:$port  —  DISCONNECTED",
+                "$adapterLabel  —  $addressLabel  —  DISCONNECTED",
                 9.sp, Orange, letterSpacing = 0.1.sp,
                 modifier = Modifier.align(Alignment.CenterStart).padding(end = 24.dp)
             )

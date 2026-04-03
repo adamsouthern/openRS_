@@ -10,7 +10,7 @@ All source under `android/app/src/main/java/com/openrs/dash/`:
 
 ```
 OpenRSDashApp.kt          — App singleton: vehicleState: MutableStateFlow<VehicleState>,
-                            debugLines, isOpenRsFirmware, firmwareVersionLabel, tripRecorder
+                            debugLines, isOpenRsFirmware, firmwareVersionLabel, driveDb, driveRecorder, driveState
 can/
   CanDecoder.kt           — 22 passive HS-CAN decoders. decode(id,data,state)→VehicleState?
                             Call resetSessionState() on EVERY new connection (resets modeDetail420 + has420Arrived)
@@ -20,39 +20,67 @@ can/
   ObdResponseParser.kt    — Mode 22 DID dispatch by module (PCM/BCM/AWD/PSCM/FENG/RSProt/HVAC/IPC)
   PidRegistry.kt          — Data-driven catalog decoder; builds index from ForscanCatalog on first load
                             Fallback for ObdResponseParser when DID not hardcoded; stores in genericValues
-  WiCanConnection.kt      — WiCAN: WebSocket ws://192.168.80.1:80/ws
-  MeatPiConnection.kt     — MeatPi Pro: raw TCP 192.168.0.10:35000
+  SlcanTransport.kt       — Transport interface: open/readLine/writeLine/close
+  TcpSlcanTransport.kt    — MeatPi Pro: raw TCP 192.168.0.10:35000
+  WebSocketSlcanTransport.kt — MeatPi USB: WebSocket ws://192.168.80.1:80/ws
+  BleSlcanTransport.kt    — BLE GATT transport: service 0xFFE0, RX char FFE1, TX char FFE2
+                            Auto-reconnect (autoConnect=true after first success), MTU 247 w/ fallback
+  BleDeviceScanner.kt     — BLE device discovery filtered to service UUID 0xFFE0
+  SlcanConnection.kt      — Shared connection: retry, SLCAN init, firmware probe, OBD pollers,
+                            frame dispatch, DTC scan/clear, ISO-TP reassembly, FPS tracking.
+                            Constructor takes transportFactory: () -> SlcanTransport
+                            Command response channel routes +FRS: lines separately from SLCAN frames
   AdapterState.kt         — Disconnected / Connecting / Connected / Idle / Error (sealed class)
   SlcanParser.kt          — SLCAN frame tokenizer ('t'=standard, 'T'=extended)
   IsoTpBuffer.kt          — ISO-TP SF/FF/CF reassembly; caller sends BCM_FLOW_CONTROL after FF
-  FirmwareApi.kt          — REST POST to openRS_ firmware /api/frs (drive mode, ESC)
-                            Parses response body for {"busy":true}; throws BusyException
+  FirmwareApi.kt          — FirmwareCommandSender interface + WiFiFirmwareApi (REST /api/frs) +
+                            BleFirmwareApi (AT+FRS= over SLCAN transport). Both throw BusyException
+  DriveCommand.kt         — Shared drive mode command flow: executeDriveModeChange() suspend function
+                            Accepts FirmwareCommandSender → 2s settle → 15s CAN poll → auto-correct
+                            Returns DriveCommandResult sealed class; used by MorePage + DriveModeDock
 data/
   VehicleState.kt         — Immutable data class ~95 fields. See sentinel rules below.
   ForscanCatalog.kt       — Lazy loader for assets/pids/forscan_modules.json (1,149 PIDs)
-  TripState.kt            — GPS+OBD trip accumulator (distance, peaks, mode breakdown, fuel economy)
-  TripPoint.kt            — Single waypoint: lat/lng + 20 telemetry fields
+  TripState.kt            — PeakType enum (RPM/BOOST/LATERAL_G/SPEED) + PeakEvent data class
+  DriveDatabase.kt        — Room DB v3: DriveEntity (with name column), DrivePointEntity, DriveDao, migrations v1→v2→v3
+  DriveState.kt           — Live drive state flow: isRecording, isPaused, peaks, recentPoints, fuel
   DtcResult.kt            — module, code, description, status (ACTIVE/PENDING/PERMANENT/UNKNOWN)
   DtcModuleSpec.kt        — name, requestId, responseId for DTC scan targets
 diagnostics/
   DtcScanner.kt           — UDS 0x19/02 scan across PCM(7E0)/BCM(726)/ABS(760)/AWD(703)/PSCM(730)
   DiagnosticLogger.kt     — Thread-safe singleton: frame inventory (opt B), decode trace, SLCAN log (opt C)
-  DiagnosticExporter.kt   — ZIP builder (inventory+trace+JSON+SLCAN+DID probe CSVs); shareTrip()→GPX+CSV+summary
-                            Crash telemetry files retained after export (not deleted); crashFiles()/clearCrashHistory()
+                            Pre-allocated hex lookup table; hex conversion outside lock for reduced contention
+                            sessionTransport field: transport label for diagnostic reports and share intents
+  DiagnosticExporter.kt   — ZIP orchestrator + share intents + crash history; delegates format generation
+                            to DiagnosticReportBuilder and DriveExportBuilder
+  DiagnosticReportBuilder.kt — Diagnostic summary text + JSON detail (JSONObject/JSONArray, no hand-rolled strings)
+  DriveExportBuilder.kt   — Pure-function builders: GPX track, CSV telemetry, drive summary, DTC report
   DtcDatabase.kt          — 873-code bundled Ford DTC lookup (from res/raw/dtc_database.json)
   CrashReporter.kt        — Installs UncaughtExceptionHandler; persists CrashTelemetryBuffer to disk
   CrashTelemetryBuffer.kt — 100-snapshot ring buffer of VehicleState; flushed on crash to JSON
 service/
-  CanDataService.kt       — Foreground service; WiFi-gated auto-reconnect; owns connection lifecycle
-                            Adapter selection: AppSettings.getAdapterType() → "WICAN"|"MEATPI"
-  TripRecorder.kt         — FusedLocationProviderClient @ 1 Hz; fuses GPS with VehicleState snapshots
+  CanDataService.kt       — Foreground service; WiFi/BLE-gated auto-reconnect; owns connection lifecycle
+                            Transport selected by connectionMethod (WiFi vs BLE) + adapterType (TCP vs WebSocket)
+                            Auto-record integration: starts/stops DriveRecorder on connect/disconnect (if setting enabled)
+  DriveRecorder.kt        — Room-backed drive recorder: start/stop/pause/resume, 1 Hz GPS + telemetry
+                            FusedLocationProviderClient @ 1 Hz; batch writes (30 points/flush); peak tracking
   WeatherRepository.kt    — OpenWeatherMap /data/2.5/weather (BuildConfig.OPENWEATHER_API_KEY)
 ui/
-  MainActivity.kt         — 6-tab Compose host (DASH/POWER/CHASSIS/TEMPS/DIAG/MORE)
+  MainActivity.kt         — 7-tab Compose host (DASH/POWER/CHASSIS/TEMPS/MAP/DIAG/MORE)
                             Binds CanDataService via LocalBinder; passes callbacks to child composables
+                            Location + BLE permissions; REC indicator + BT indicator in AppHeader
+                            Quick Mode Dock: tap MODE cell in telemetry strip → dropdown drive mode selector
+                            WiFi coexistence banner: warns when BLE active but phone connected to adapter WiFi
+  DriveModeDock.kt        — Quick-access drive mode dock (N/S/T/D) with staggered entrance animation
+                            Drops down from header via AnimatedVisibility; auto-dismisses on success
   AppSettings.kt          — SharedPreferences wrapper; prefs file: "openrs_settings"
+                            adapterType ("MEATPI_USB"/"MEATPI_PRO") + connectionMethod ("WIFI"/"BLUETOOTH")
+                            Legacy migration: "WICAN"→"MEATPI_USB", "MEATPI"→"MEATPI_PRO", "BLUETOOTH"(adapter)→USB+BLE
+                            BLE device prefs: saveBleDevice/getBleDeviceAddress/clearBleDevice
+                            rememberSectionExpanded() composable for persistent collapsible sections
   UserPrefs.kt            — Observable prefs data class + unit-conversion helpers
                             UserPrefsStore object: MutableStateFlow<UserPrefs>
+                            Fields: adapterType, connectionMethod, host, port, + all unit/UI prefs
   Components.kt           — Shared composables: HeroCard (valueFraction glow), DataCell, BarCard,
                             TireCard, GfCard, WheelCell, AfrCard, SectionLabel (animated chevron),
                             NeonDivider, AnimatedHeroNum, FocusRsOutline, tireTempColor()
@@ -60,8 +88,10 @@ ui/
   DesignTokens.kt         — Tokens object: PagePad, CardGap, SectionGap, InnerH/V,
                             CardShape(12dp), HeroShape(14dp), CardRadius, HeroRadius, CardBorder
   Theme.kt                — Color tokens (see below), typography (Orbitron/JetBrains/ShareTech/Barlow)
+  BleDevicePickerDialog.kt — BLE device picker: scan filtered to 0xFFE0, RSSI bars, dark neon aesthetic
   SettingsSheet.kt        — Settings drawer: units, TPMS threshold, shift light, adapter, connection,
-                            reconnect, diag, theme picker (RS paint colours), floating HUD toggle
+                            reconnect, drives (auto-record, max saved), diag, theme picker (RS paint colours)
+                            2-way adapter picker (MeatPi USB / Pro) + connection method toggle (WiFi / Bluetooth)
                             Accent left-bar titles, gradient section backgrounds, animated SegmentedPicker
   anim/
     EdgeShiftLight.kt     — Peripheral shift light: multi-zone edge glow overlay (breathing → fill → flash)
@@ -70,11 +100,20 @@ ui/
                             bloomGlow (double-layer radial), scanLine (CRT sweep)
     Sparkline.kt          — Inline trend chart with glow line + live endpoint dot + gradient fill
     StaggeredEntrance.kt  — StaggeredColumn: fade+slide-up with 40ms stagger delay per child
-    InteractionModifiers.kt — pressScale() modifier for tactile button press feedback
+    InteractionModifiers.kt — pressClick() modifier: clickable + scale-down press feedback combined
   PidBrowserSection.kt    — DIAG tab: expandable FORScan catalog per module with coverage bar
   DidProberSection.kt     — DIAG tab: interactive Mode 22 scanner for any ECU+DID
   WhatsNewDialog.kt       — Version changelog dialog; shown on first launch after update
-  trip/TripPage.kt        — Full-screen overlay: OSMDroid map + stats + export
+  trip/
+    DrivePage.kt          — MAP tab: live mode (Google Maps + HUD + controls) + history mode (drive list)
+    DriveMap.kt           — Google Maps Compose wrapper: 6 color modes (SPD/MODE/BOOST/THRTL/G-LAT/TEMP),
+                            start/finish flags, pause markers, peak markers (RPM/boost/lat-G/speed),
+                            zoom-to-fit, map type cycling, blue dot location, color legend
+update/
+  UpdateManager.kt        — In-app update orchestrator: check → download → install via GitHub Releases API
+  UpdateChecker.kt        — GitHub Releases API client; compares installed vs latest version per channel
+  AppVersion.kt           — Semver + RC/beta parsing and comparison for update eligibility
+  UpdateState.kt          — Sealed class: Idle / Checking / Available / Downloading / ReadyToInstall / Error
 ```
 
 ## ECU Addresses
@@ -158,7 +197,9 @@ data[5] = B5,  data[6] = B6 …
 - Firmware REST POST `/api/frs` returns `{"ok":false,"busy":true}` when a drive mode change is in progress — app must handle this
 - `fengTimedOut` / `rsprotTimedOut` = true after 3 failed probe cycles — do not suggest retrying indefinitely
 - **Drive mode cold-start gate** — `has420Arrived` flag in CanDecoder prevents Sport/Track resolution until the first `0x420` frame is received. Without this gate, `0x1B0` nibble=1 resolves against stale `modeDetail420` default during the 0-600ms blind window after connection, causing wrong mode flashes. The drive mode confirmation loop in MorePage adds a 2s post-command settling delay, a 15s timeout, and auto-correction if the car lands on the wrong mode (sends a corrective command automatically).
-- Android 10+ silently routes new sockets through cellular when WiFi has no internet — `FirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi
+- Android 10+ silently routes new sockets through cellular when WiFi has no internet — `WiFiFirmwareApi` uses `Network.socketFactory` via `ConnectivityManager` to force all traffic on WiFi. BLE transport avoids this entirely (not a "network" in Android's routing model)
+- **BLE auto-reconnect** — `autoConnect=true` on `connectGatt()` after first successful connection. Android handles reconnection when device returns to range. 15s timeout covers slow auto-reconnect; on timeout, `SlcanConnection` retry logic takes over
+- **BLE MTU** — `requestMtu(247)` requested after service discovery. If `requestMtu()` returns false (unsupported), proceeds with 23-byte default. SLCAN frames mostly fit; longer frames arrive as multiple BLE notifications and are reassembled by `lineBuffer`
 
 ## Theme Colors
 
@@ -175,12 +216,17 @@ RS paint themes (`themeId`): `cyan`=Nitrous Blue, `red`=Race Red, `orange`=Deep 
 
 ```
 Speed: MPH  |  Temp: °F  |  Boost: PSI  |  Tire: PSI  |  TireLowPsi: 30
-WiCAN:   192.168.80.1:80     MeatPi: 192.168.0.10:35000
+MeatPi USB (C3): 192.168.80.1:80 (WebSocket)    MeatPi Pro (S3): 192.168.0.10:35000 (TCP)
 ScreenOn: true  |  AutoReconnect: true  |  MaxDiagZips: 5
-AdapterType: "WICAN"  (alt: "MEATPI")
+AdapterType: "MEATPI_USB"  (alt: "MEATPI_PRO")
+ConnectionMethod: "WIFI"  (alt: "BLUETOOTH")
 EdgeShiftLight: false  |  EdgeShiftColor: "accent"  |  EdgeShiftIntensity: "high"  |  EdgeShiftRpm: 6800
+AutoRecordDrives: false  |  MaxSavedDrives: 50
+UpdateChannel: "stable"  (alt: "beta")
 Prefs file: "openrs_settings"
 ```
+
+**Adapter vs connection method:** `adapterType` identifies the hardware (determines protocol: WebSocket for USB, TCP for Pro). `connectionMethod` selects the transport (WiFi or BLE GATT). Both adapters support both WiFi and Bluetooth.
 
 ## Assets
 
@@ -188,7 +234,8 @@ Prefs file: "openrs_settings"
 android/app/src/main/assets/pids/combined_catalog.json   — 136 KB merged PID catalog
 android/app/src/main/assets/pids/forscan_modules.json    — 185 KB FORScan catalog (1,149 PIDs)
 android/app/src/main/res/raw/dtc_database.json           — 873-code Ford DTC descriptions
-android/app/src/main/res/raw/map_style_dark.json         — OSMDroid dark map style
+android/app/src/main/res/raw/google_map_style_dark.json  — Google Maps dark style (openRS_ palette)
+android/app/src/main/res/raw/map_style_dark.json         — Legacy OSMDroid dark map style (unused)
 ```
 
 Regenerate catalogs: `python3 android/scripts/gen_forscan_catalog.py`
@@ -200,7 +247,7 @@ cd android
 ./gradlew assembleDebug                    # → openRS_v{ver}-staging-debug.apk
 ./gradlew assembleRelease                  # → openRS_v{ver}.apk  (main release)
 ./gradlew assembleRelease -PrcSuffix=rc.5  # → openRS_v{ver}-rc.5.apk
-./gradlew test                             # 150+ unit tests across 4 files
+./gradlew test                             # 319 unit tests across 11 files
 bash scripts/install-debug.sh              # quick build + ADB install + launch
 ```
 
@@ -212,10 +259,17 @@ RC builds MUST use `-PrcSuffix` so the APK filename reflects the RC version.
 
 ```
 android/app/src/test/java/com/openrs/dash/
-  can/CanDecoderTest.kt          — 50+ tests: all 22 CAN ID decoders
-  can/ObdResponseParserTest.kt   — 41 tests: PCM/BCM/AWD/PSCM/FENG/RSProt DIDs
-  can/SlcanParserTest.kt         — 28 tests: standard/extended frames, error cases
-  data/VehicleStateTest.kt       — 30 tests: conversions, AWD split, peaks, TPMS, RTR
+  CanDecoderTest.kt           — 69 tests: all 22 CAN ID decoders
+  ObdResponseParserTest.kt    — 46 tests: PCM/BCM/AWD/PSCM/FENG/RSProt DIDs
+  DriveStateTest.kt           — 39 tests: fuel economy, averages, haversine, peaks, sentinels
+  VehicleStateTest.kt         — 31 tests: conversions, AWD split, peaks, TPMS, RTR
+  AppVersionTest.kt           — 30 tests: version code/name, RC suffix, build config
+  DtcScannerTest.kt           — 28 tests: SAE J2012 DTC decoding, UDS status bit priority, payload parsing
+  SlcanParserTest.kt          — 20 tests: standard/extended frames, error cases
+  PidRegistryTest.kt          — 18 tests: catalog loading, DID lookup, fallback decoding
+  UserPrefsTest.kt            — 16 tests: conversion math (temp, speed, boost, tire), sentinel edge cases
+  IsoTpBufferTest.kt          — 12 tests: SF/FF/CF reassembly, edge cases
+  RingBufferTest.kt           — 10 tests: capacity, overflow, iteration
 ```
 
 ## Branch / Release Workflow

@@ -3,7 +3,7 @@
 All notable changes to the openRS_ Android app are documented here.
 Firmware changes are tracked separately in [firmware releases](https://github.com/klexical/openRS_/releases).
 
-> **Note on tab names:** The app's tab structure has evolved over time. v1.0–v1.1 used DASH/PERF/TEMPS/TUNE/TPMS/CTRL/DIAG. v1.2.0 redesigned to DASH/POWER/CHASSIS/TEMPS/DIAG + System Drawer. v2.0.0 replaced the drawer with a MORE tab, giving the current 6-tab layout: DASH/POWER/CHASSIS/TEMPS/DIAG/MORE. Historical entries below use the tab names that were current at the time of each release.
+> **Note on tab names:** The app's tab structure has evolved over time. v1.0–v1.1 used DASH/PERF/TEMPS/TUNE/TPMS/CTRL/DIAG. v1.2.0 redesigned to DASH/POWER/CHASSIS/TEMPS/DIAG + System Drawer. v2.0.0 replaced the drawer with a MORE tab (6-tab layout). v2.2.6-rc.5 added a MAP tab for drive tracking (7-tab layout: DASH/POWER/CHASSIS/TEMPS/MAP/DIAG/MORE). Historical entries below use the tab names that were current at the time of each release.
 
 ---
 
@@ -64,9 +64,90 @@ Firmware changes are tracked separately in [firmware releases](https://github.co
 - **Sparkline glow enhancement** — polyline drawn with 2.5× width ghost layer for glow effect, plus live endpoint dot with bloom halo. (`Sparkline.kt`)
 - **SettingsSheet visual upgrade** — accent left-bar section titles, gradient section backgrounds, animated `SegmentedPicker` with color transitions. (`SettingsSheet.kt`)
 - **SectionLabel chevron animation** — smooth rotation animation on collapse/expand chevron via `animateFloatAsState` + `graphicsLayer`. (`Components.kt`)
+- **AnimatedHeroNum applied to all hero values** — HeroCards, performance timer, and AWD split percentages now use animated vertical slide transitions on value changes. (`Components.kt`, `DashPage.kt`)
+- **Press feedback on interactive buttons** — drive mode buttons, ESC buttons, DTC scan button, and performance timer controls now scale down on press with spring-back physics via `pressClick()`. (`MorePage.kt`, `DiagPage.kt`, `DashPage.kt`)
+- **Tab bar sliding neon indicator** — active tab indicator converted from per-tab conditional to a single sliding `Box` with spring-animated position. (`MainActivity.kt`)
+- **G-Force Plot Compose text rendering** — replaced Android Canvas `drawText` with Compose `rememberTextMeasurer` + JetBrains Mono for consistent typography. Trail points now have radial gradient halos, crosshairs use accent color. (`GForcePlot.kt`)
+- **AWD torque flow animation** — animated flow dots travel along the torque split bar proportional to torque delta between left/right. Direction indicates dominant side. (`DashPage.kt`)
+- **Enhanced TempCard** — neon glow border (color tracks temp status), radial bloom behind value when above warn threshold, progress bar gets `neonGlowRect` when in warn zone, peak tick mark on progress bar. (`TempsPage.kt`)
+- **Staggered entrance on TempsPage** — temperature card grid rows animate in with staggered fade+slide-up on composition. (`TempsPage.kt`)
+- **Design token migration** — `Tokens.PagePad` and `Tokens.CardGap` now used across DashPage, PowerPage, ChassisPage, TempsPage, and MorePage replacing hardcoded `12.dp` and `10.dp` values.
 
 ### Fixed (rc.4 — visual polish)
 - **Gear detection thresholds recalibrated for dual final drive** — previous thresholds were derived from a single log with a 3.82 average final drive. Updated to use midpoints between official MMT6 overall ratios (dual final drive 4.063 gears 1-4, 2.955 gears 5-6 per 2016 Owner's Manual p242). (`VehicleState.kt`)
+
+### Added (rc.5 — drive system overhaul)
+- **MAP tab with Google Maps** — new first-class tab (DASH/POWER/CHASSIS/TEMPS/MAP/DIAG/MORE) replacing the old TripPage overlay. Live mode shows Google Maps with dark styling, color-segmented route polylines, and peak markers. History mode lists saved drives with tap-to-view on map. Swapped OSMDroid for `play-services-maps:19.0.0` + `maps-compose:6.4.1`. (`DrivePage.kt`, `DriveMap.kt`, `google_map_style_dark.json`)
+- **Room-backed DriveRecorder** — replaces the in-memory TripRecorder with persistent drive tracking. Start/stop/pause/resume controls with 1 Hz GPS + telemetry capture. Batch writes (30 points/flush), peak tracking with GPS coordinates, weather refresh every 15 min. Room migration v1→v2 preserves existing sessions as drives with `hasGps=false`. (`DriveRecorder.kt`, `DriveDatabase.kt`, `DriveState.kt`)
+- **Unified drive+diagnostic export** — single ZIP from both MAP tab history and DIAG tab containing GPX, CSV, drive summary, and diagnostic data. GPX uses `<trkseg>` breaks for pause gaps. `DriveEntity.sessionId` links drives to diagnostic sessions. (`DiagnosticExporter.kt`)
+- **Auto-record drives setting** — opt-in toggle in Settings (OFF by default) that starts/stops drive recording on adapter connect/disconnect. Max saved drives configurable (default 50), oldest pruned automatically. (`SettingsSheet.kt`, `AppSettings.kt`, `CanDataService.kt`)
+- **REC indicator in AppHeader** — pulsing orange dot with "REC" label next to the connection pill when actively recording. (`MainActivity.kt`)
+- **Persistent collapsible section states** — section expanded/collapsed preferences saved to SharedPreferences via `rememberSectionExpanded()` composable. Survives tab switches, app kills, and updates. Applied to all 10 collapsible sections across POWER and DIAG tabs. (`AppSettings.kt`, `PowerPage.kt`, `DiagPage.kt`)
+- **37 DriveState unit tests** — fuel economy calculations, averages, haversine distance, peak tracking, sentinel defaults, entity immutability. Total suite now 243 tests across 8 files. (`DriveStateTest.kt`)
+
+### Fixed (rc.5 — drive system overhaul)
+- **Temps tab completely blank** — `StaggeredColumn` used `visibleState.currentState` to drive animation targets, which lags behind on first composition and left all children at alpha 0. Changed to `visibleState.targetState` which is `true` immediately. DASH and POWER tabs may have been intermittently affected. (`StaggeredEntrance.kt`)
+
+### Changed (rc.5 — drive system overhaul)
+- **DiagPage reorganized** — removed duplicate STATUS/FPS summary strip from top. DIAGNOSTICS section moved to top position with DTC count merged in. DTC SCANNER moved below DIAGNOSTICS. Both sections now collapsible. Section order: DIAGNOSTICS → DTC SCANNER → CRASH HISTORY → DID PROBER → LIVE CAN OUTPUT → FRAME INVENTORY → PID BROWSER. (`DiagPage.kt`)
+- **MAP pill removed from AppHeader** — redundant with the MAP tab in the tab bar. Connection pill, REC indicator, and settings gear shift to fill the gap. (`MainActivity.kt`)
+- **Location permission at startup** — `ACCESS_FINE_LOCATION` requested in `MainActivity.onCreate()` alongside notification permission. Foreground service type updated to `connectedDevice|location`. (`MainActivity.kt`, `AndroidManifest.xml`)
+
+### Removed (rc.5 — drive system overhaul)
+- **TripRecorder, TripPage, TripPoint** — old in-memory trip system fully replaced by DriveRecorder/DrivePage. (`TripRecorder.kt`, `TripPage.kt`, `TripPoint.kt`)
+- **TripState gutted** — reduced to `PeakType` enum + `PeakEvent` data class only (still used by DriveRecorder/DriveMap). (`TripState.kt`)
+- **OSMDroid dependency** — removed from `build.gradle.kts`. (`build.gradle.kts`)
+- **Session history from MorePage** — drive history now lives in the MAP tab. (`MorePage.kt`)
+
+### Added (rc.6 — Quick Mode Dock, in-app updates, code review cleanup)
+- **Quick Mode Dock** — tap the MODE cell in the telemetry strip to open a dropdown drive mode selector (N/S/T/D) from any tab. Staggered entrance animation, haptic feedback, auto-dismiss on success. (`DriveModeDock.kt`, `MainActivity.kt`)
+- **Shared drive mode command flow** — `executeDriveModeChange()` suspend function extracted from MorePage. REST POST → 2s settle → 15s CAN poll → auto-correct on overshoot. Returns `DriveCommandResult` sealed class. Used by both MorePage and DriveModeDock. (`DriveCommand.kt`)
+- **In-app update system** — background update checker against GitHub Releases API. Supports stable/beta channels, downloads APK to internal storage, prompts install via `ACTION_INSTALL_PACKAGE`. Settings section for channel picker, check/download/install controls with progress bar. (`update/UpdateManager.kt`, `update/UpdateChecker.kt`, `update/AppVersion.kt`, `update/UpdateState.kt`, `SettingsSheet.kt`, `AppSettings.kt`, `UserPrefs.kt`)
+- **74 new unit tests** — `AppVersionTest` (30 tests: version parsing, comparison, RC/beta ordering), `DtcScannerTest` (28 tests: SAE J2012 DTC decoding, UDS status bits, payload parsing), `UserPrefsTest` (16 tests: unit conversions, sentinel edge cases). Total suite now 319 tests across 11 files.
+
+### Changed (rc.6 — Quick Mode Dock, in-app updates, code review cleanup)
+- **DiagnosticExporter split into 3 files** — 883-line god object broken into `DiagnosticExporter.kt` (ZIP orchestration + share intents, ~210 lines), `DiagnosticReportBuilder.kt` (summary text + JSON detail), and `DriveExportBuilder.kt` (GPX, CSV, drive summary, DTC report). Crash/probe file bundling extracted into private helpers. (addresses [#83](https://github.com/klexical/openRS_/issues/83))
+- **Diagnostic JSON built with JSONObject** — hand-rolled string concatenation in `buildJson()` replaced with `org.json.JSONObject`/`JSONArray`. Eliminates manual comma tracking, bracket nesting, and custom `jsonEscape()` helper. Escaping handled automatically; full-precision numeric values in output. (addresses [#83](https://github.com/klexical/openRS_/issues/83))
+- **DiagnosticLogger hex conversion optimized** — pre-allocated 256-entry hex lookup table replaces per-byte `"%02X".format()` calls. `toSpacedHex()`/`toCompactHex()` use `StringBuilder` with pre-known capacity. Hex strings built outside `synchronized(lock)` block, reducing lock hold time at ~2100 fps. (addresses [#83](https://github.com/klexical/openRS_/issues/83))
+- **DtcScanner refactored for testability** — `decodeDtcCode()`, `classifyStatus()`, `parsePayload()` moved from instance `private` to `companion object internal`, enabling unit tests without Android Context. (`DtcScanner.kt`)
+- **Drive mode command logic extracted from MorePage** — 60 lines of inline command/polling/auto-correct code replaced by a single `executeDriveModeChange()` call. (`MorePage.kt`, `DriveCommand.kt`)
+
+### Fixed (rc.7 — MAP tab overhaul)
+- **Foreground service crash on startup** — `goForeground()` was only called inside `startConnection()`, which is gated by `isOnWifi()`. When not on WiFi, `startForeground()` never fired within the 5-second Android deadline, causing `ForegroundServiceDidNotStartInTimeException`. Fixed by calling `goForeground()` unconditionally as the first call in `CanDataService.onCreate()`. Also fixes the missing notification bar. Regression introduced in rc.5 when `ACCESS_FINE_LOCATION` was added to always-requested permissions, removing the synchronous `else startSvc()` fallback. (`CanDataService.kt`)
+- **MAP tab doesn't show location without car connection** — `driveState.currentLocation` only populated by DriveRecorder during active recording. Enabled `isMyLocationEnabled` + `myLocationButtonEnabled` on GoogleMap for native blue dot. Added one-shot `FusedLocationProviderClient.lastLocation` to center camera on user's position when MAP tab opens idle. (`DriveMap.kt`, `DrivePage.kt`)
+
+### Added (rc.7 — MAP tab overhaul)
+- **4 new map color modes** — BOOST (boostPsi thresholds: vacuum/low/mid/full), THRTL (throttlePct: coasting/light/moderate/full-send), G-LAT (lateralG: straight/gentle/spirited/high-G), TEMP (oilTempC: cold/warming/operating/hot). Color mode toggle now cycles through all 6 modes (SPD → MODE → BOOST → THRTL → G-LAT → TEMP). (`DriveMap.kt`, `DrivePage.kt`)
+- **Color legend strip** — floating overlay at bottom-center of map showing what colors mean for the current mode. Updates when color mode changes. (`DrivePage.kt`, `DriveMap.kt`)
+- **Map type toggle** — floating button below color mode to cycle Normal → Satellite → Terrain. Dark style applied only on Normal. (`DrivePage.kt`, `DriveMap.kt`)
+- **Start / Finish markers** — green pin at first drive point, red pin at last point. Shows on both live recording and historic drive playback. (`DriveMap.kt`)
+- **Peak speed marker** — new `PeakType.SPEED` alongside existing RPM, BOOST, LATERAL_G. Tracks and displays peak speed with value label on map. (`TripState.kt`, `DriveRecorder.kt`, `DriveMap.kt`)
+- **Pause point markers** — small yellow markers with pause bars icon at locations where recording was paused. Detects 5-second timestamp gaps between consecutive points. (`DriveMap.kt`)
+- **Zoom to fit route** — when loading a historic drive, camera auto-zooms to fit the entire route using `LatLngBounds`. (`DriveMap.kt`)
+- **Route stats overlay** — floating HUD at bottom-left of map showing distance, duration, and average speed. Shows for both live recording and historic drive review. (`DrivePage.kt`)
+- **Drive history grouped by date** — section headers: "Today", "Yesterday", "Mar 29". Drives sorted newest first within each group. (`DrivePage.kt`)
+- **Status badges on drives** — color-coded: green "COMPLETE" (finished with GPS), orange "ACTIVE" (still recording), dim "NO GPS" (legacy migrated drive). (`DrivePage.kt`)
+- **Summary stats per drive** — distance, peak speed, peak RPM, peak boost, peak lateral G displayed on each drive card. (`DrivePage.kt`)
+- **Drive naming** — tap drive name to rename (e.g. "Tail of the Dragon"). Stored in `DriveEntity.name` column. Room migration v2→v3 adds the column. (`DriveDatabase.kt`, `DrivePage.kt`)
+- **Swipe to delete** — swipe drive history items end-to-start to delete. Red background with DELETE label. (`DrivePage.kt`)
+- **Export button per drive** — SHARE button wired to `DiagnosticExporter.shareDrive()` with GPX, CSV, and drive summary in a ZIP. (`DrivePage.kt`)
+- **GPS indicator on drive cards** — small green dot with "GPS" label for drives with location data. (`DrivePage.kt`)
+- **Empty state improvement** — "No drives recorded yet" replaced with hint: "Connect to your car and tap START to record your first drive". (`DrivePage.kt`)
+
+### Changed (rc.7 — MAP tab overhaul)
+- **Room database v3** — migration v2→v3 adds `name TEXT DEFAULT NULL` column to drives table for user-assigned drive names. (`DriveDatabase.kt`)
+
+### Added (rc.7 — BLE transport)
+- **BLE GATT transport** — connect to MeatPi adapters over Bluetooth Low Energy instead of WiFi, freeing cellular/WiFi for internet (weather, Google Maps, in-app updates). SLCAN over GATT service `0xFFE0` with write char `FFE1` and notify char `FFE2`. Auto-reconnect on subsequent connections (`autoConnect=true`), MTU 247 with 23-byte fallback. (`BleSlcanTransport.kt`, `BleDeviceScanner.kt`)
+- **BLE device picker** — scan dialog filtered to service UUID `0xFFE0` with RSSI signal strength bars. Saves device MAC + name for automatic reconnection across app restarts. (`BleDevicePickerDialog.kt`, `AppSettings.kt`)
+- **BT indicator in header** — "BT" label in connection pill when connected via Bluetooth. (`MainActivity.kt`)
+- **WiFi coexistence banner** — dismissible warning when using Bluetooth and phone's WiFi is active: "WiFi connected — internet may be blocked. Forget adapter WiFi for best BLE experience." (`MainActivity.kt`)
+- **Transport-aware diagnostic logging** — `sessionTransport` field in DiagnosticLogger. Transport label (e.g. "Bluetooth (WiCAN_ABC / AA:BB:CC:DD:EE:FF)" or "TCP SLCAN (192.168.0.10:35000)") included in text summary, JSON detail, SLCAN log header, and share intent. (`DiagnosticLogger.kt`, `DiagnosticReportBuilder.kt`, `DiagnosticExporter.kt`)
+
+### Changed (rc.7 — BLE transport)
+- **Transport interface extraction** — connection layer refactored to transport-agnostic architecture. `SlcanTransport` interface with `TcpSlcanTransport`, `WebSocketSlcanTransport`, and `BleSlcanTransport` implementations. `SlcanConnection` shared base class handles retry, SLCAN init, OBD pollers, DTC scan/clear, and ISO-TP reassembly. Deleted `MeatPiConnection.kt` (473 lines) and `WiCanConnection.kt` (629 lines). (`can/`)
+- **Adapter naming refactor** — adapters renamed from "WiCAN"/"MeatPi" to "MeatPi USB (C3)"/"MeatPi Pro (S3)". Bluetooth separated from adapter type into its own `connectionMethod` field (`"WIFI"`/`"BLUETOOTH"`). Settings UI: 2-way adapter picker + separate connection method toggle. Legacy migration handles old `"WICAN"`, `"MEATPI"`, `"BLUETOOTH"` values. (`AppSettings.kt`, `UserPrefs.kt`, `SettingsSheet.kt`)
+- **FirmwareApi abstracted for transport** — `FirmwareCommandSender` interface with `WiFiFirmwareApi` (REST `/api/frs`) and `BleFirmwareApi` (`AT+FRS=` over SLCAN transport). `DriveCommand`, `DriveModeDock`, and `MorePage` use the interface for transport-agnostic firmware commands. (`FirmwareApi.kt`, `DriveCommand.kt`)
 
 ---
 

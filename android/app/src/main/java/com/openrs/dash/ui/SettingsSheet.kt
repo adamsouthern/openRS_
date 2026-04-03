@@ -25,8 +25,12 @@ import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.Brush
+import android.content.pm.PackageManager
 import com.openrs.dash.BuildConfig
 import com.openrs.dash.service.HudOverlayService
+import com.openrs.dash.update.UpdateManager
+import com.openrs.dash.update.UpdateState
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -52,12 +56,16 @@ fun SettingsDialog(onDismiss: () -> Unit) {
     var autoReconnect   by remember { mutableStateOf(current.autoReconnect) }
     var reconnectSec    by remember { mutableStateOf(current.reconnectIntervalSec.toString()) }
     var maxDiagZips     by remember { mutableStateOf(current.maxDiagZips.toString()) }
+    var autoRecordDrives by remember { mutableStateOf(current.autoRecordDrives) }
+    var maxSavedDrives  by remember { mutableStateOf(current.maxSavedDrives.toString()) }
     var adapterType     by remember { mutableStateOf(current.adapterType) }
+    var connectionMethod by remember { mutableStateOf(current.connectionMethod) }
     var meatPiMicroSd   by remember { mutableStateOf(current.meatPiMicroSdLog) }
     var edgeShiftLight  by remember { mutableStateOf(current.edgeShiftLight) }
     var edgeShiftColor  by remember { mutableStateOf(current.edgeShiftColor) }
     var edgeShiftIntensity by remember { mutableStateOf(current.edgeShiftIntensity) }
     var edgeShiftRpm    by remember { mutableStateOf(current.edgeShiftRpm.toString()) }
+    var updateChannel   by remember { mutableStateOf(current.updateChannel) }
     var error           by remember { mutableStateOf<String?>(null) }
     var resetConfirm    by remember { mutableStateOf(false) }
 
@@ -321,23 +329,23 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                 }
 
                 // ── Adapter section ───────────────────────────────────────────
+                var showBlePicker by remember { mutableStateOf(false) }
                 SettingsSection("ADAPTER") {
                     SettingsRow("Hardware") {
                         SegmentedPicker(
-                            options  = listOf("WiCAN", "MeatPi Pro"),
-                            selected = if (adapterType == "MEATPI") "MeatPi Pro" else "WiCAN",
+                            options  = listOf("MeatPi USB (C3)", "MeatPi Pro (S3)"),
+                            selected = if (adapterType == "MEATPI_PRO") "MeatPi Pro (S3)" else "MeatPi USB (C3)",
                             onSelect = { selected ->
-                                val newType = if (selected == "MeatPi Pro") "MEATPI" else "WICAN"
+                                val newType = if (selected == "MeatPi Pro (S3)") "MEATPI_PRO" else "MEATPI_USB"
                                 if (newType != adapterType) {
                                     // Auto-populate connection fields with the correct defaults when
-                                    // switching adapters — but only if the current values still match
-                                    // the OTHER adapter's defaults (preserves any custom IP/port).
-                                    if (newType == "MEATPI" &&
+                                    // switching adapters (preserves any custom IP/port).
+                                    if (newType == "MEATPI_PRO" &&
                                         host == AppSettings.DEFAULT_HOST &&
                                         port == AppSettings.DEFAULT_PORT.toString()) {
                                         host = AppSettings.DEFAULT_HOST_MEATPI
                                         port = AppSettings.DEFAULT_PORT_MEATPI.toString()
-                                    } else if (newType == "WICAN" &&
+                                    } else if (newType == "MEATPI_USB" &&
                                         host == AppSettings.DEFAULT_HOST_MEATPI &&
                                         port == AppSettings.DEFAULT_PORT_MEATPI.toString()) {
                                         host = AppSettings.DEFAULT_HOST
@@ -348,7 +356,7 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                             }
                         )
                     }
-                    if (adapterType == "MEATPI") {
+                    if (adapterType == "MEATPI_PRO") {
                         Spacer(Modifier.height(12.dp))
                         SettingsSwitchRow(
                             label          = "MicroSD logging reminder",
@@ -364,41 +372,149 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                     }
                 }
 
-                // ── Connection section ────────────────────────────────────────
-                val isMeatPi = adapterType == "MEATPI"
-                val defaultHost = if (isMeatPi) AppSettings.DEFAULT_HOST_MEATPI else AppSettings.DEFAULT_HOST
-                val defaultPort = if (isMeatPi) AppSettings.DEFAULT_PORT_MEATPI else AppSettings.DEFAULT_PORT
-                SettingsSection(if (isMeatPi) "MEATPI PRO CONNECTION" else "WICAN CONNECTION") {
-                    OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it; error = null },
-                        label = { Text("Host / IP Address", fontFamily = ShareTechMono, fontSize = 11.sp) },
-                        placeholder = { Text(defaultHost, fontFamily = ShareTechMono, fontSize = 12.sp, color = Dim) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = outlinedFieldColors(),
-                        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost)
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = port,
-                        onValueChange = { port = it; error = null },
-                        label = { Text("Port", fontFamily = ShareTechMono, fontSize = 11.sp) },
-                        placeholder = { Text(defaultPort.toString(), fontFamily = ShareTechMono, fontSize = 12.sp, color = Dim) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = outlinedFieldColors(),
-                        textStyle = androidx.compose.ui.text.TextStyle(fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        if (isMeatPi)
-                            "Default: $defaultHost:$defaultPort  (TCP SLCAN — configure port in WiCAN Pro web UI)"
-                        else
-                            "Default: $defaultHost:$defaultPort",
-                        fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono
-                    )
+                // ── Connection method section ────────────────────────────────────
+                SettingsSection("CONNECTION") {
+                    SettingsRow("Method") {
+                        SegmentedPicker(
+                            options  = listOf("WiFi", "Bluetooth"),
+                            selected = if (connectionMethod == "BLUETOOTH") "Bluetooth" else "WiFi",
+                            onSelect = { selected ->
+                                connectionMethod = if (selected == "Bluetooth") "BLUETOOTH" else "WIFI"
+                            }
+                        )
+                    }
+                }
+
+                if (connectionMethod == "BLUETOOTH") {
+                    // ── Bluetooth device section ─────────────────────────────────
+                    val bleAddr = remember { mutableStateOf(AppSettings.getBleDeviceAddress(ctx)) }
+                    val bleName = remember { mutableStateOf(AppSettings.getBleDeviceName(ctx)) }
+
+                    SettingsSection("BLUETOOTH DEVICE") {
+                        if (bleAddr.value != null) {
+                            // Device saved — show info
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(Surf2, RoundedCornerShape(10.dp))
+                                    .border(1.dp, Brd, RoundedCornerShape(10.dp))
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("Device", fontSize = 9.sp, color = Dim,
+                                        fontFamily = ShareTechMono, letterSpacing = 0.1.sp)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(bleName.value ?: "WiCAN", fontSize = 13.sp, color = Frost,
+                                        fontFamily = ShareTechMono, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(bleAddr.value ?: "", fontSize = 10.sp, color = Dim,
+                                        fontFamily = ShareTechMono, letterSpacing = 0.05.sp)
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .background(Surf2, RoundedCornerShape(10.dp))
+                                    .border(1.dp, Brd, RoundedCornerShape(10.dp))
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("No device paired", fontSize = 11.sp, color = Dim,
+                                    fontFamily = ShareTechMono)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                Modifier.weight(1f)
+                                    .background(accent.copy(alpha = 0.1f), RoundedCornerShape(8.dp))
+                                    .border(1.dp, accent.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                    .clickable { showBlePicker = true }
+                                    .padding(12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("SCAN FOR DEVICES", fontSize = 10.sp, color = accent,
+                                    fontFamily = ShareTechMono, fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.1.sp)
+                            }
+                            if (bleAddr.value != null) {
+                                Box(
+                                    Modifier.weight(1f)
+                                        .background(Orange.copy(alpha = 0.08f), RoundedCornerShape(8.dp))
+                                        .border(1.dp, Orange.copy(0.3f), RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            AppSettings.clearBleDevice(ctx)
+                                            bleAddr.value = null
+                                            bleName.value = null
+                                        }
+                                        .padding(12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("FORGET", fontSize = 10.sp, color = Orange,
+                                        fontFamily = ShareTechMono, fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.1.sp)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "For best results, forget the adapter's WiFi network in your phone's WiFi " +
+                            "settings to keep internet available while connected via Bluetooth.",
+                            fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono
+                        )
+                    }
+
+                    if (showBlePicker) {
+                        BleDevicePickerDialog(
+                            onDeviceSelected = { address, name ->
+                                AppSettings.saveBleDevice(ctx, address, name)
+                                bleAddr.value = address
+                                bleName.value = name
+                                showBlePicker = false
+                            },
+                            onDismiss = { showBlePicker = false }
+                        )
+                    }
+                } else {
+                    // ── WiFi Connection section ──────────────────────────────────
+                    val isPro = adapterType == "MEATPI_PRO"
+                    val defaultHost = if (isPro) AppSettings.DEFAULT_HOST_MEATPI else AppSettings.DEFAULT_HOST
+                    val defaultPort = if (isPro) AppSettings.DEFAULT_PORT_MEATPI else AppSettings.DEFAULT_PORT
+                    val adapterLabel = if (isPro) "MEATPI PRO" else "MEATPI USB"
+                    SettingsSection("$adapterLabel — WIFI") {
+                        OutlinedTextField(
+                            value = host,
+                            onValueChange = { host = it; error = null },
+                            label = { Text("Host / IP Address", fontFamily = ShareTechMono, fontSize = 11.sp) },
+                            placeholder = { Text(defaultHost, fontFamily = ShareTechMono, fontSize = 12.sp, color = Dim) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = outlinedFieldColors(),
+                            textStyle = androidx.compose.ui.text.TextStyle(fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = port,
+                            onValueChange = { port = it; error = null },
+                            label = { Text("Port", fontFamily = ShareTechMono, fontSize = 11.sp) },
+                            placeholder = { Text(defaultPort.toString(), fontFamily = ShareTechMono, fontSize = 12.sp, color = Dim) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = outlinedFieldColors(),
+                            textStyle = androidx.compose.ui.text.TextStyle(fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            if (isPro)
+                                "Default: $defaultHost:$defaultPort  (TCP SLCAN — configure port in WiCAN Pro web UI)"
+                            else
+                                "Default: $defaultHost:$defaultPort  (WebSocket SLCAN)",
+                            fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono
+                        )
+                    }
                 }
 
                 // ── Auto-reconnect section ────────────────────────────────────
@@ -430,6 +546,42 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                     }
                 }
 
+                // ── Drives section ────────────────────────────────────────────
+                SettingsSection("DRIVES") {
+                    SettingsRow("Auto-record drives") {
+                        Switch(
+                            checked = autoRecordDrives,
+                            onCheckedChange = { autoRecordDrives = it; error = null },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = accent,
+                                checkedTrackColor = accent.copy(alpha = 0.3f)
+                            )
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text("Automatically start recording when connected to your car",
+                        fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono)
+
+                    Spacer(Modifier.height(10.dp))
+                    SettingsRow("Max saved drives") {
+                        OutlinedTextField(
+                            value = maxSavedDrives,
+                            onValueChange = { maxSavedDrives = it; error = null },
+                            label = { Text("count", fontFamily = ShareTechMono, fontSize = 10.sp) },
+                            singleLine = true,
+                            modifier = Modifier.width(90.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            colors = outlinedFieldColors(),
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontFamily = ShareTechMono, fontSize = 14.sp, color = Frost
+                            )
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text("Oldest drives are removed when this limit is exceeded. Default: ${AppSettings.DEFAULT_MAX_SAVED_DRIVES}",
+                        fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono)
+                }
+
                 // ── Diagnostics section ───────────────────────────────────────
                 SettingsSection("DIAGNOSTICS") {
                     SettingsRow("Max saved ZIP exports") {
@@ -450,6 +602,12 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                     Text("Oldest ZIPs are removed when this limit is exceeded. Default: ${AppSettings.DEFAULT_MAX_DIAG_ZIPS}",
                         fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono)
                 }
+
+                // ── App Updates section ───────────────────────────────────────
+                AppUpdatesSection(
+                    updateChannel = updateChannel,
+                    onChannelChange = { updateChannel = it }
+                )
 
                 // ── What's New ────────────────────────────────────────────────
                 var showWhatsNewLocal by remember { mutableStateOf(false) }
@@ -524,12 +682,16 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                         autoReconnect = AppSettings.DEFAULT_AUTO_RECONNECT
                         reconnectSec  = AppSettings.DEFAULT_RECONNECT_INTERVAL.toString()
                         maxDiagZips   = AppSettings.DEFAULT_MAX_DIAG_ZIPS.toString()
+                        autoRecordDrives = AppSettings.DEFAULT_AUTO_RECORD_DRIVES
+                        maxSavedDrives = AppSettings.DEFAULT_MAX_SAVED_DRIVES.toString()
                         adapterType   = AppSettings.DEFAULT_ADAPTER_TYPE
+                        connectionMethod = AppSettings.DEFAULT_CONNECTION_METHOD
                         meatPiMicroSd = AppSettings.DEFAULT_MEATPI_MICROSD
                         edgeShiftLight    = AppSettings.DEFAULT_EDGE_SHIFT_LIGHT
                         edgeShiftColor    = AppSettings.DEFAULT_EDGE_SHIFT_COLOR
                         edgeShiftIntensity = AppSettings.DEFAULT_EDGE_SHIFT_INTENSITY
                         edgeShiftRpm      = AppSettings.DEFAULT_EDGE_SHIFT_RPM.toString()
+                        updateChannel = AppSettings.DEFAULT_UPDATE_CHANNEL
                         error         = null
                         resetConfirm  = true
                     },
@@ -550,6 +712,7 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                         val retryInt = if (autoReconnect) reconnectSec.toIntOrNull()
                                        else reconnectSec.toIntOrNull() ?: AppSettings.DEFAULT_RECONNECT_INTERVAL
                         val maxZips = maxDiagZips.toIntOrNull()
+                        val maxDrives = maxSavedDrives.toIntOrNull()
                         val shiftRpm = edgeShiftRpm.toIntOrNull()
                         when {
                             host.isBlank() -> error = "Host cannot be empty"
@@ -559,6 +722,7 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                             highThr == null || highThr <= warnThr -> error = "High must be > Warn"
                             autoReconnect && (retryInt == null || retryInt < 1) -> error = "Retry interval must be ≥ 1 s"
                             maxZips == null || maxZips < 1 -> error = "Max ZIPs must be ≥ 1"
+                            maxDrives == null || maxDrives < 1 -> error = "Max drives must be ≥ 1"
                             edgeShiftLight && (shiftRpm == null || shiftRpm !in 1000..9000) -> error = "Shift RPM must be 1000–9000"
                             else -> {
                                 AppSettings.save(ctx, host, p)
@@ -575,11 +739,15 @@ fun SettingsDialog(onDismiss: () -> Unit) {
                                     reconnectIntervalSec = retryInt ?: AppSettings.DEFAULT_RECONNECT_INTERVAL,
                                     maxDiagZips          = maxZips,
                                     adapterType          = adapterType,
+                                    connectionMethod     = connectionMethod,
                                     meatPiMicroSdLog     = meatPiMicroSd,
                                     edgeShiftLight       = edgeShiftLight,
                                     edgeShiftColor       = edgeShiftColor,
                                     edgeShiftIntensity   = edgeShiftIntensity,
-                                    edgeShiftRpm         = shiftRpm ?: AppSettings.DEFAULT_EDGE_SHIFT_RPM
+                                    edgeShiftRpm         = shiftRpm ?: AppSettings.DEFAULT_EDGE_SHIFT_RPM,
+                                    autoRecordDrives     = autoRecordDrives,
+                                    maxSavedDrives       = maxDrives ?: AppSettings.DEFAULT_MAX_SAVED_DRIVES,
+                                    updateChannel        = updateChannel
                                 )}
                                 onDismiss()
                             }
@@ -690,6 +858,202 @@ fun SegmentedPicker(options: List<String>, selected: String, onSelect: (String) 
                     fontFamily = ShareTechMono,
                     color = if (isSelected) OnAccent else Dim
                 )
+            }
+        }
+    }
+}
+
+// ── App Updates section ──────────────────────────────────────────────────────
+
+@Composable
+private fun AppUpdatesSection(
+    updateChannel: String,
+    onChannelChange: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val accent = LocalThemeAccent.current
+    val scope = rememberCoroutineScope()
+    val updateState by UpdateManager.state.collectAsState()
+
+    SettingsSection("APP UPDATES") {
+        // ── Channel picker ──────────────────────────────────────────────
+        SettingsRow("Update channel") {
+            SegmentedPicker(
+                options = listOf("stable", "beta"),
+                selected = updateChannel,
+                onSelect = onChannelChange
+            )
+        }
+        Spacer(Modifier.height(2.dp))
+        Text(
+            if (updateChannel == "beta") "Includes pre-release (RC) builds from GitHub"
+            else "Only stable releases from GitHub",
+            fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        // ── Check for updates button ────────────────────────────────────
+        Box(
+            Modifier.fillMaxWidth()
+                .background(Surf2, RoundedCornerShape(8.dp))
+                .border(1.dp, Brd, RoundedCornerShape(8.dp))
+                .clickable {
+                    scope.launch {
+                        UpdateManager.checkForUpdate(ctx, updateChannel)
+                    }
+                }
+                .padding(14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("CHECK FOR UPDATES", fontSize = 11.sp,
+                color = accent, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold,
+                letterSpacing = 0.1.sp)
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // ── Status display ──────────────────────────────────────────────
+        when (val state = updateState) {
+            is UpdateState.Idle -> {
+                // Nothing to show
+            }
+
+            is UpdateState.Checking -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        color = accent,
+                        strokeWidth = 2.dp
+                    )
+                    Text("Checking for updates...", fontSize = 11.sp, color = Dim, fontFamily = ShareTechMono)
+                }
+            }
+
+            is UpdateState.Available -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "v${state.version.displayName} available" +
+                            if (state.isPrerelease) "  (pre-release)" else "",
+                        fontSize = 12.sp, color = Ok, fontFamily = ShareTechMono,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (state.fileSizeBytes > 0) {
+                        Text(
+                            "%.1f MB".format(state.fileSizeBytes / 1_048_576.0),
+                            fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono
+                        )
+                    }
+                    if (state.releaseNotes.isNotEmpty()) {
+                        Text(
+                            state.releaseNotes.take(300) +
+                                if (state.releaseNotes.length > 300) "..." else "",
+                            fontSize = 10.sp, color = Mid, fontFamily = ShareTechMono,
+                            lineHeight = 14.sp
+                        )
+                    }
+
+                    // Check install permission before showing download button
+                    val canInstall = ctx.packageManager.canRequestPackageInstalls()
+                    if (!canInstall) {
+                        Text(
+                            "Allow app installs from openRS_ in system settings to continue",
+                            fontSize = 10.sp, color = Orange, fontFamily = ShareTechMono
+                        )
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .background(Orange.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                                .border(1.dp, Orange.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                        Uri.parse("package:${ctx.packageName}")
+                                    )
+                                    ctx.startActivity(intent)
+                                }
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("OPEN INSTALL SETTINGS", fontSize = 11.sp,
+                                color = Orange, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .background(accent.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                                .border(1.dp, accent.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                                .clickable {
+                                    scope.launch {
+                                        UpdateManager.downloadUpdate(ctx, state.downloadUrl)
+                                    }
+                                }
+                                .padding(12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("DOWNLOAD", fontSize = 11.sp,
+                                color = accent, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            is UpdateState.Downloading -> {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (state.progress >= 0) {
+                        LinearProgressIndicator(
+                            progress = { state.progress },
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = accent,
+                            trackColor = Brd
+                        )
+                        Text(
+                            "Downloading... ${(state.progress * 100).toInt()}%  " +
+                                "(%.1f / %.1f MB)".format(
+                                    state.bytesDownloaded / 1_048_576.0,
+                                    state.totalBytes / 1_048_576.0
+                                ),
+                            fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(4.dp),
+                            color = accent,
+                            trackColor = Brd
+                        )
+                        Text(
+                            "Downloading... %.1f MB".format(state.bytesDownloaded / 1_048_576.0),
+                            fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono
+                        )
+                    }
+                }
+            }
+
+            is UpdateState.ReadyToInstall -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Download complete", fontSize = 11.sp, color = Ok, fontFamily = ShareTechMono)
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .background(Ok.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                            .border(1.dp, Ok.copy(alpha = 0.3f), RoundedCornerShape(8.dp))
+                            .clickable { UpdateManager.installApk(ctx, state.apkFile) }
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("INSTALL", fontSize = 11.sp,
+                            color = Ok, fontFamily = ShareTechMono, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            is UpdateState.Error -> {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(state.message, fontSize = 11.sp, color = Orange, fontFamily = ShareTechMono)
+                    Text("Tap 'Check for updates' to retry",
+                        fontSize = 10.sp, color = Dim, fontFamily = ShareTechMono)
+                }
             }
         }
     }

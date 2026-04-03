@@ -199,7 +199,7 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
             },
             contentAlignment = Alignment.Center
         ) {
-            HeroNum(value, 26.sp, valueColor, Modifier.fillMaxWidth())
+            AnimatedHeroNum(value, 26.sp, valueColor, Modifier.fillMaxWidth())
         }
         if (peak.isNotEmpty()) {
             MonoText(peak, 9.sp, accent, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
