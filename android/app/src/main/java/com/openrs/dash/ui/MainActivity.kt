@@ -221,8 +221,12 @@ class MainActivity : ComponentActivity() {
                                     }
 
                                     WifiCoexistenceBanner()
-                                    // Auto-dismiss dock on tab change
-                                    LaunchedEffect(selectedTab) { dockOpen = false }
+                                    KnockAlertBanner(vs)
+                                    // Auto-dismiss dock on tab change and update global active page
+                                    LaunchedEffect(selectedTab) { 
+                                        dockOpen = false 
+                                        com.openrs.dash.OpenRSDashApp.instance.activePage.value = selectedTab
+                                    }
 
                                     val pagerScrollEnabled by remember {
                                         derivedStateOf { !(selectedTab == 3 && mapTouched) }
@@ -946,6 +950,41 @@ private fun WifiCoexistenceBanner() {
                     .align(Alignment.CenterEnd)
                     .clickable { dismissed = true }
             )
+        }
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// KNOCK ALERT BANNER
+// ═══════════════════════════════════════════════════════════════════════════
+@Composable
+private fun KnockAlertBanner(vs: com.openrs.dash.data.VehicleState) {
+    var showBanner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(vs.ignCorrCyl1, vs.ignCorrCyl4) {
+        if (vs.ignCorrCyl1 < -0.5 || vs.ignCorrCyl4 < -0.5) {
+            showBanner = true
+        } else if (showBanner) {
+            kotlinx.coroutines.delay(5000)
+            showBanner = false
+        }
+    }
+
+    AnimatedVisibility(
+        visible = showBanner,
+        enter = expandVertically(spring(stiffness = Spring.StiffnessLow)) + fadeIn(),
+        exit  = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut()
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .background(Warn.copy(alpha = 0.15f), RoundedCornerShape(8.dp))
+                .border(CardBorder, Warn, RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            MonoLabel("⚠ KNOCK DETECTED", 11.sp, Warn, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, letterSpacing = 0.5.sp)
         }
     }
 }

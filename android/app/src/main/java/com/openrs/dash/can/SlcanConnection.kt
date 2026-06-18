@@ -127,13 +127,31 @@ class SlcanConnection(
                         delay(ObdConstants.BCM_QUERY_GAP_MS)
                     }
                     while (isActive) {
-                        ObdConstants.BCM_QUERIES.forEach { q ->
+                        val activePage = OpenRSDashApp.instance.activePage.value
+                        val bcmQueries = mutableListOf(
+                            ObdConstants.BCM_QUERY_TPMS_PSI_LF,
+                            ObdConstants.BCM_QUERY_TPMS_PSI_RF,
+                            ObdConstants.BCM_QUERY_TPMS_PSI_LR,
+                            ObdConstants.BCM_QUERY_TPMS_PSI_RR
+                        )
+
+                        if (activePage == 3 || activePage == 4) { // Trip, Garage
+                            bcmQueries.add(ObdConstants.BCM_QUERY_ODOMETER)
+                            bcmQueries.add(ObdConstants.BCM_QUERY_BATT_SOC)
+                            bcmQueries.add(ObdConstants.BCM_QUERY_BATT_TEMP)
+                            bcmQueries.add(ObdConstants.BCM_QUERY_CABIN_TEMP)
+                        }
+
+                        bcmQueries.forEach { q ->
                             try { transport.writeLine(q) } catch (_: Exception) { }
                             delay(ObdConstants.BCM_QUERY_GAP_MS)
                         }
-                        ObdConstants.AWD_QUERIES.forEach { q ->
-                            try { transport.writeLine(q) } catch (_: Exception) { }
-                            delay(ObdConstants.BCM_QUERY_GAP_MS)
+
+                        if (activePage == 0 || activePage == 2) { // Drive, Temps
+                            ObdConstants.AWD_QUERIES.forEach { q ->
+                                try { transport.writeLine(q) } catch (_: Exception) { }
+                                delay(ObdConstants.BCM_QUERY_GAP_MS)
+                            }
                         }
                         delay(ObdConstants.BCM_POLL_INTERVAL_MS)
                     }
@@ -143,7 +161,33 @@ class SlcanConnection(
                 val pcmFastJob = launch {
                     delay(ObdConstants.PCM_INITIAL_DELAY_MS)
                     while (isActive) {
-                        ObdConstants.PCM_FAST_QUERIES.forEach { q ->
+                        val activePage = OpenRSDashApp.instance.activePage.value
+                        val fastQueries = mutableListOf(
+                            ObdConstants.PCM_QUERY_KNOCK_COUNT,
+                            ObdConstants.PCM_QUERY_KR_CYL1,
+                            ObdConstants.PCM_QUERY_KR_CYL4
+                        )
+
+                        if (activePage == 1) { // Perf Page
+                            fastQueries.apply {
+                                add(ObdConstants.PCM_QUERY_CALC_LOAD)
+                                add(ObdConstants.PCM_QUERY_TIMING_ADV)
+                                add(ObdConstants.PCM_QUERY_ETC_ACTUAL)
+                                add(ObdConstants.PCM_QUERY_ETC_DESIRED)
+                                add(ObdConstants.PCM_QUERY_WGDC)
+                                add(ObdConstants.PCM_QUERY_AFR_ACTUAL)
+                                add(ObdConstants.PCM_QUERY_AFR_DESIRED)
+                                add(ObdConstants.PCM_QUERY_TIP_ACTUAL)
+                                add(ObdConstants.PCM_QUERY_TIP_DESIRED)
+                                add(ObdConstants.PCM_QUERY_VCT_INTAKE)
+                                add(ObdConstants.PCM_QUERY_VCT_EXHAUST)
+                                add(ObdConstants.PCM_QUERY_SPARK_ADV)
+                                add(ObdConstants.PCM_QUERY_STFT)
+                                add(ObdConstants.PCM_QUERY_LTFT)
+                            }
+                        }
+
+                        fastQueries.forEach { q ->
                             val did = ObdConstants.extractDid(q)
                             if (did != null && nrcTracker.isSuppressed(did)) return@forEach
                             lastSentPcmDid = did ?: -1
@@ -158,7 +202,26 @@ class SlcanConnection(
                 val pcmSlowJob = launch {
                     delay(ObdConstants.PCM_INITIAL_DELAY_MS + 10_000L)
                     while (isActive) {
-                        ObdConstants.PCM_SLOW_QUERIES.forEach { q ->
+                        val activePage = OpenRSDashApp.instance.activePage.value
+                        val slowQueries = mutableListOf<String>()
+
+                        when (activePage) {
+                            1 -> { // Perf
+                                slowQueries.add(ObdConstants.PCM_QUERY_HP_FUEL_RAIL)
+                                slowQueries.add(ObdConstants.PCM_QUERY_OAR)
+                            }
+                            2 -> { // Temps
+                                slowQueries.add(ObdConstants.PCM_QUERY_CHARGE_AIR)
+                                slowQueries.add(ObdConstants.PCM_QUERY_CAT_TEMP)
+                            }
+                            0, 3, 4 -> { // Drive, Trip, Garage
+                                slowQueries.add(ObdConstants.PCM_QUERY_FUEL_LEVEL)
+                                slowQueries.add(ObdConstants.PCM_QUERY_BATTERY)
+                                if (activePage == 4) slowQueries.add(ObdConstants.PCM_QUERY_OIL_LIFE)
+                            }
+                        }
+
+                        slowQueries.distinct().forEach { q ->
                             val did = ObdConstants.extractDid(q)
                             if (did != null && nrcTracker.isSuppressed(did)) return@forEach
                             lastSentPcmDid = did ?: -1

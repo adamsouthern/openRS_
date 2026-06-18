@@ -65,6 +65,9 @@ class OpenRSDashApp : Application() {
     /** Human-readable firmware version label (e.g. "openRS_ v1.5-rc.5"). */
     val firmwareVersionLabel = MutableStateFlow("")
 
+    /** Track the currently active UI tab (0=DRIVE, 1=PERF, 2=TEMPS, 3=MAP, 4=GARAGE) */
+    val activePage = MutableStateFlow(0)
+
     /** WiCAN device status from /check_status — populated on WiFi connect, cleared on disconnect. */
     val deviceStatus = MutableStateFlow<DeviceStatus?>(null)
 
