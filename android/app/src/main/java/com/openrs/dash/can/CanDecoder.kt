@@ -456,7 +456,7 @@ object CanDecoder {
                             (ubyte(data, 4).toLong() shl 8) or
                              ubyte(data, 5).toLong())
                 state.copy(
-                    odometerKm = km24,
+                    odometerKm = km24.toDouble(),
                     engineStatus = ubyte(data, 0),
                     lastUpdate = now
                 )

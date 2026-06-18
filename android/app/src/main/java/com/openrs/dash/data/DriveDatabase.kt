@@ -13,7 +13,6 @@ data class DriveEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val startTime: Long,                        // epoch millis
     val endTime: Long = 0,                      // 0 = still active
-    val name: String? = null,                   // user-assigned drive name
     val hasGps: Boolean = true,                 // false for legacy migrated sessions
     val sessionId: Long = 0,                    // links to diagnostic session (for unified export)
     val distanceKm: Double = 0.0,
@@ -29,17 +28,17 @@ data class DriveEntity(
     val totalFrames: Long = 0,
     val driveModeBreakdown: String = "{}",      // JSON map: {"Normal":0.6,"Sport":0.3}
     val weatherSummary: String? = null,
-    val startOilTempC: Double = -99.0,
-    val endOilTempC: Double = -99.0,
-    val startCoolantTempC: Double = -99.0,
-    val endCoolantTempC: Double = -99.0,
-    val tags: String = "",                        // comma-separated: "TRACK,SPIRITED"
-    val aggressionScore: Int = 0,                 // 0-100 drive intensity rating
-    // ── Fuel economy (v8) ───────────────────────────────────
-    val avgFuelL100km: Double = 0.0,
-    val avgFuelMpg: Double = 0.0,
-    // ── Thermal peaks (v8) ──────────────────────────────────
-    val thermalPeaksJson: String? = null           // JSON: per-sensor peak temps + climb rates
+    // ── Migrated additions ──────────────────────────────────
+    val name: String? = null,                   // v3: user-assigned drive name
+    val startOilTempC: Double = -99.0,          // v4
+    val endOilTempC: Double = -99.0,            // v4
+    val startCoolantTempC: Double = -99.0,      // v4
+    val endCoolantTempC: Double = -99.0,        // v4
+    val tags: String = "",                      // v5: comma-separated: "TRACK,SPIRITED"
+    val aggressionScore: Int = 0,               // v5: 0-100 drive intensity rating
+    val avgFuelL100km: Double = 0.0,            // v8
+    val avgFuelMpg: Double = 0.0,               // v8
+    val thermalPeaksJson: String? = null        // v8: JSON: per-sensor peak temps + climb rates
 )
 
 @Entity(
@@ -90,12 +89,12 @@ data class DrivePointEntity(
     val tireTempRF: Double = -99.0,
     val tireTempLR: Double = -99.0,
     val tireTempRR: Double = -99.0,
+    // ── Race readiness (v2) ──────────────────────────────────
+    val isRaceReady: Boolean = false,
     // ── Extended dynamics (v5) ───────────────────────────────
     val longitudinalG: Double = 0.0,
     val brakePressure: Double = 0.0,
-    val steeringAngle: Double = 0.0,
-    // ── Race readiness ───────────────────────────────────────
-    val isRaceReady: Boolean = false
+    val steeringAngle: Double = 0.0
 )
 
 // ═══════════════════════════════════════════════════════════════════════════

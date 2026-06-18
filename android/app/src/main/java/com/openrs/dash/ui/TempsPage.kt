@@ -86,7 +86,7 @@ import com.openrs.dash.ui.anim.StaggeredColumn
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.NavBarHeight),
+            .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.navBarPad),
         verticalArrangement = Arrangement.spacedBy(CardGap)
     ) {
         RtrBanner(vs, p)

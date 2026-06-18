@@ -54,7 +54,7 @@ enum class ExportComponent(val label: String) {
 
 object DiagnosticExporter {
 
-    private const val AUTHORITY = "com.openrs.dash.provider"
+    private val AUTHORITY = "${BuildConfig.APPLICATION_ID}.provider"
 
     private val appVersion: String get() = BuildConfig.VERSION_NAME ?: ""
     private val appBuild: Int get() = BuildConfig.VERSION_CODE

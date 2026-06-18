@@ -14,14 +14,6 @@ import java.io.ByteArrayOutputStream
 
 /**
  * Transport-agnostic SLCAN connection.
- *
- * Manages the full connection lifecycle: retry loop, SLCAN init, firmware probe,
- * OBD pollers (BCM/PCM/AWD/PSCM/FENG/RSProt), and the main frame dispatch loop.
- * DTC scanning, clearing, and raw DID queries are also handled here.
- *
- * The underlying transport ([SlcanTransport]) is created via [transportFactory] on
- * each connection attempt, allowing transparent switching between TCP, WebSocket,
- * and (future) BLE GATT.
  */
 class SlcanConnection(
     private val transportFactory: () -> SlcanTransport,
@@ -41,15 +33,10 @@ class SlcanConnection(
     @Volatile var firmwareVersion: String = ""
         private set
 
-    /** Active transport reference — used by BleFirmwareApi to send AT+FRS commands. */
     val transport: SlcanTransport? get() = _transport
 
-    // ── Firmware command response channel (AT+FRS over BLE/TCP/WS) ────────────
-    // Lines starting with "+FRS:" are routed here instead of to the SLCAN parser.
-    // BleFirmwareApi reads from this channel with a timeout.
     val commandResponseChannel = Channel<String>(16)
 
-    // ── DTC scan infrastructure ───────────────────────────────────────────────
     @Volatile private var _transport: SlcanTransport? = null
     private val _dtcChannel    = Channel<Pair<Int, ByteArray>>(128)
     private val _dtcMutex      = Mutex()
@@ -81,12 +68,10 @@ class SlcanConnection(
         }
     }
 
-    // ── Connection ────────────────────────────────────────────────────────────
-
     fun connectHybrid(
         onObdUpdate: (VehicleState) -> Unit,
         getCurrentState: () -> VehicleState
-    ): Flow<Pair<Int, ByteArray>> = channelFlow<Pair<Int, ByteArray>> {
+    ): Flow<Pair<Int, ByteArray>> = channelFlow {
 
         var failedAttempts = 0
         var consecutiveDrops = 0
@@ -98,19 +83,11 @@ class SlcanConnection(
             try {
                 _state.value = AdapterState.Connecting
                 addDebugLine("--- ${transport.label} ---")
-                addDebugLine("Connecting to ${transport.label}")
-
                 transport.open()
 
                 transport.writeLine(ObdConstants.SLCAN_INIT)
-                addDebugLine("SLCAN init sent (C / S6 / O)")
-
                 transport.writeLine("OPENRS?\r")
-                addDebugLine("Probing firmware...")
 
-                // ── SLCAN handshake: wait for first valid response ────────
-                // Non-SLCAN BLE devices (e.g. LED controllers sharing the
-                // 0xFFE0 service UUID) will never send a valid frame.
                 val HANDSHAKE_TIMEOUT_MS = 3_000L
                 val handshakeDeadline = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
                 var handshakeOk = false
@@ -121,22 +98,16 @@ class SlcanConnection(
                     val line = withTimeoutOrNull(remaining) {
                         try { transport.readLine() } catch (_: Exception) { null }
                     }
-                    if (line == null) break  // transport closed or timed out
-                    // Accept firmware probe response OR any parseable SLCAN frame
+                    if (line == null) break
                     if (line.startsWith("OPENRS:") || SlcanParser.parse(line) != null) {
                         handshakeOk = true
                         firstLine = line
                         break
                     }
-                    // Some adapters echo back init commands — keep waiting
                 }
                 if (!handshakeOk) {
-                    addDebugLine("No SLCAN response — device may not be a WiCAN adapter")
-                    throw RuntimeException(
-                        "Device did not respond to SLCAN init — may not be a CAN adapter"
-                    )
+                    throw RuntimeException("Device did not respond to SLCAN init")
                 }
-                addDebugLine("SLCAN handshake OK")
 
                 _state.value = AdapterState.Connected
                 _transport = transport
@@ -168,22 +139,36 @@ class SlcanConnection(
                     }
                 }
 
-                // ── PCM OBD poller ────────────────────────────────────────
-                val pcmJob = launch {
+                // ── PCM Fast OBD poller ───────────────────────────────────
+                val pcmFastJob = launch {
                     delay(ObdConstants.PCM_INITIAL_DELAY_MS)
                     while (isActive) {
-                        ObdConstants.PCM_QUERIES.forEach { q ->
+                        ObdConstants.PCM_FAST_QUERIES.forEach { q ->
                             val did = ObdConstants.extractDid(q)
                             if (did != null && nrcTracker.isSuppressed(did)) return@forEach
                             lastSentPcmDid = did ?: -1
                             try { transport.writeLine(q) } catch (_: Exception) { }
                             delay(ObdConstants.PCM_QUERY_GAP_MS)
                         }
-                        delay(ObdConstants.PCM_POLL_INTERVAL_MS)
+                        delay(ObdConstants.PCM_FAST_POLL_INTERVAL_MS)
                     }
                 }
 
-                // ── Probe-timeout counters (shared with frame loop below) ──
+                // ── PCM Slow OBD poller ───────────────────────────────────
+                val pcmSlowJob = launch {
+                    delay(ObdConstants.PCM_INITIAL_DELAY_MS + 10_000L)
+                    while (isActive) {
+                        ObdConstants.PCM_SLOW_QUERIES.forEach { q ->
+                            val did = ObdConstants.extractDid(q)
+                            if (did != null && nrcTracker.isSuppressed(did)) return@forEach
+                            lastSentPcmDid = did ?: -1
+                            try { transport.writeLine(q) } catch (_: Exception) { }
+                            delay(ObdConstants.PCM_QUERY_GAP_MS)
+                        }
+                        delay(ObdConstants.PCM_SLOW_POLL_INTERVAL_MS)
+                    }
+                }
+
                 val fengMisses   = java.util.concurrent.atomic.AtomicInteger(0)
                 val rsprotMisses = java.util.concurrent.atomic.AtomicInteger(0)
                 val PROBE_TIMEOUT_CYCLES = 3
@@ -191,6 +176,17 @@ class SlcanConnection(
                 // ── Extended session poller ───────────────────────────────
                 val extJob = launch {
                     delay(ObdConstants.EXT_INITIAL_DELAY_MS)
+                    
+                    // Enter extended sessions ONCE to prevent resetting ECUs and flashing dash lights
+                    try { transport.writeLine(ObdConstants.EXT_SESSION_AWD);   delay(ObdConstants.EXT_SESSION_GAP_MS) } catch (_: Exception) { }
+                    try { transport.writeLine(ObdConstants.EXT_SESSION_PSCM);  delay(ObdConstants.EXT_SESSION_GAP_MS) } catch (_: Exception) { }
+                    if (fengMisses.get() < PROBE_TIMEOUT_CYCLES) {
+                        try { transport.writeLine(ObdConstants.EXT_SESSION_FENG);  delay(ObdConstants.EXT_SESSION_GAP_MS) } catch (_: Exception) { }
+                    }
+                    if (rsprotMisses.get() < PROBE_TIMEOUT_CYCLES) {
+                        try { transport.writeLine(ObdConstants.EXT_SESSION_RSPROT); delay(ObdConstants.EXT_SESSION_GAP_MS) } catch (_: Exception) { }
+                    }
+
                     var odometerPolled = false
                     while (isActive) {
                         if (!odometerPolled) {
@@ -198,21 +194,18 @@ class SlcanConnection(
                                   transport.writeLine(ObdConstants.BCM_QUERY_ODOMETER); delay(ObdConstants.EXT_QUERY_GAP_MS)
                                   odometerPolled = true } catch (_: Exception) { }
                         }
-                        try { transport.writeLine(ObdConstants.EXT_SESSION_AWD);   delay(ObdConstants.EXT_SESSION_GAP_MS)
-                              transport.writeLine(ObdConstants.AWD_QUERY_RDU_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
-                        try { transport.writeLine(ObdConstants.EXT_SESSION_PSCM);  delay(ObdConstants.EXT_SESSION_GAP_MS)
-                              transport.writeLine(ObdConstants.PSCM_QUERY_PDC);    delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                        try { transport.writeLine(ObdConstants.AWD_QUERY_RDU_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                        try { transport.writeLine(ObdConstants.PSCM_QUERY_PDC);    delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                        
                         if (fengMisses.get() < PROBE_TIMEOUT_CYCLES) {
-                            try { transport.writeLine(ObdConstants.EXT_SESSION_FENG);  delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                  transport.writeLine(ObdConstants.FENG_QUERY_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                            try { transport.writeLine(ObdConstants.FENG_QUERY_STATUS); delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                             if (fengMisses.incrementAndGet() >= PROBE_TIMEOUT_CYCLES) {
                                 onObdUpdate(getCurrentState().copy(fengTimedOut = true))
                             }
                         }
                         if (rsprotMisses.get() < PROBE_TIMEOUT_CYCLES) {
                             ObdConstants.RSPROT_PROBE_QUERIES.forEach { q ->
-                                try { transport.writeLine(ObdConstants.EXT_SESSION_RSPROT); delay(ObdConstants.EXT_SESSION_GAP_MS)
-                                      transport.writeLine(q);                               delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
+                                try { transport.writeLine(q);                               delay(ObdConstants.EXT_QUERY_GAP_MS) } catch (_: Exception) { }
                             }
                             if (rsprotMisses.incrementAndGet() >= PROBE_TIMEOUT_CYCLES) {
                                 onObdUpdate(getCurrentState().copy(rsprotTimedOut = true))
@@ -222,14 +215,10 @@ class SlcanConnection(
                     }
                 }
 
-                val seenIds   = mutableSetOf<Int>()
-                var debugCount = 0
-                var debugTimer = System.currentTimeMillis()
                 var firmwareKnown = false
                 val probeStartMs  = System.currentTimeMillis()
                 val PROBE_GRACE_MS = 3_000L
 
-                // Process the first line captured during handshake
                 if (firstLine != null && firstLine.startsWith("OPENRS:")) {
                     firmwareKnown = true
                     val version = firstLine.removePrefix("OPENRS:").trim()
@@ -239,15 +228,11 @@ class SlcanConnection(
                     DiagnosticLogger.isOpenRsFirmware = true
                     DiagnosticLogger.firmwareVersion = firmwareVersion
                     addDebugLine("Firmware: openRS_ $version \u2713")
-                    DiagnosticLogger.event("FIRMWARE", "openRS_ $version detected (${transport.label})")
                 }
 
-                // ── Main frame loop ───────────────────────────────────────
                 try {
                     while (currentCoroutineContext().isActive) {
-                        val line = try { transport.readLine() } catch (e: Exception) {
-                            android.util.Log.d("SLCAN", "readLine failed", e); null
-                        } ?: break
+                        val line = try { transport.readLine() } catch (e: Exception) { null } ?: break
 
                         if (!firmwareKnown) {
                             if (line.startsWith("OPENRS:")) {
@@ -256,30 +241,22 @@ class SlcanConnection(
                                 firmwareVersion = "openRS_ $version"
                                 OpenRSDashApp.instance.isOpenRsFirmware.value = true
                                 OpenRSDashApp.instance.firmwareVersionLabel.value = firmwareVersion
-                                DiagnosticLogger.isOpenRsFirmware = true
-                                DiagnosticLogger.firmwareVersion = firmwareVersion
-                                addDebugLine("Firmware: openRS_ $version \u2713")
-                                DiagnosticLogger.event("FIRMWARE", "openRS_ $version detected (${transport.label})")
                                 continue
                             } else if (System.currentTimeMillis() - probeStartMs >= PROBE_GRACE_MS) {
                                 firmwareKnown = true
                                 firmwareVersion = transport.stockFirmwareLabel
                                 OpenRSDashApp.instance.isOpenRsFirmware.value = false
-                                OpenRSDashApp.instance.firmwareVersionLabel.value = firmwareVersion
-                                DiagnosticLogger.isOpenRsFirmware = false
-                                DiagnosticLogger.firmwareVersion = firmwareVersion
-                                addDebugLine("Firmware: ${transport.stockFirmwareLabel} (3 s timeout)")
-                                DiagnosticLogger.event("FIRMWARE", "${transport.stockFirmwareLabel} (no openRS_ response in 3 s)")
                             }
                         }
 
-                        // Route firmware command responses to dedicated channel
                         if (line.startsWith("+FRS:")) {
                             commandResponseChannel.trySend(line)
                             continue
                         }
 
                         val frame = SlcanParser.parse(line) ?: continue
+                        
+                        com.openrs.dash.diagnostics.EngineeringLogger.logFrame(frame.first, frame.second)
 
                         if (_dtcScanActive && frame.first in _dtcWatchIds) {
                             _dtcChannel.trySend(frame)
@@ -309,9 +286,6 @@ class SlcanConnection(
                             if (frame.second.size >= 4 && (frame.second[1].toInt() and 0xFF) == 0x7F) {
                                 val nrcCode = frame.second[3].toInt() and 0xFF
                                 if (nrcTracker.recordNrc(lastSentPcmDid, nrcCode, System.currentTimeMillis())) {
-                                    DiagnosticLogger.event("NRC_SUPPRESS",
-                                        "DID 0x%04X suppressed: NRC 0x%02X (%s)".format(
-                                            lastSentPcmDid, nrcCode, nrcLabel(nrcCode)))
                                     DiagnosticLogger.snapshotNrc(nrcTracker)
                                 }
                                 continue
@@ -321,14 +295,6 @@ class SlcanConnection(
                         }
                         if (frame.first == ObdConstants.PSCM_RESPONSE_ID) {
                             ObdResponseParser.parsePscmResponse(frame.second, getCurrentState(), onObdUpdate)
-                            continue
-                        }
-                        if (frame.first == ObdConstants.HVAC_RESPONSE_ID) {
-                            ObdResponseParser.parseHvacResponse(frame.second, getCurrentState(), onObdUpdate)
-                            continue
-                        }
-                        if (frame.first == ObdConstants.IPC_RESPONSE_ID) {
-                            ObdResponseParser.parseIpcResponse(frame.second, getCurrentState(), onObdUpdate)
                             continue
                         }
                         if (frame.first == ObdConstants.FENG_RESPONSE_ID) {
@@ -342,26 +308,13 @@ class SlcanConnection(
                             continue
                         }
 
-                        if (seenIds.size < 200 && frame.first !in seenIds) {
-                            seenIds += frame.first
-                            addDebugLine("new ID: 0x%03X".format(frame.first))
-                        }
-
                         send(frame)
                         trackFps()
-                        debugCount++
-
-                        val now = System.currentTimeMillis()
-                        if (now - debugTimer >= 3_000) {
-                            addDebugLine("CAN: $debugCount frames / 3 s  (${_fps.toInt()} fps)")
-                            DiagnosticLogger.fps(_fps)
-                            debugCount = 0
-                            debugTimer = now
-                        }
                     }
                 } finally {
                     obdJob.cancel()
-                    pcmJob.cancel()
+                    pcmFastJob.cancel()
+                    pcmSlowJob.cancel()
                     extJob.cancel()
                 }
             } catch (e: CancellationException) {
@@ -370,7 +323,6 @@ class SlcanConnection(
             } catch (e: Exception) {
                 if (!connectionSucceeded) failedAttempts++
                 _state.value = AdapterState.Error(e.message ?: "Connection failed")
-                addDebugLine("Error: ${e.message}")
             } finally {
                 _transport = null
                 _dtcScanActive = false
@@ -378,30 +330,25 @@ class SlcanConnection(
             }
 
             if (!currentCoroutineContext().isActive) break
-
             if (failedAttempts >= maxRetries) {
                 _state.value = AdapterState.Idle
                 break
             }
 
             _state.value = AdapterState.Disconnected
-            val delayMs = if (connectionSucceeded) {
-                val uptime = System.currentTimeMillis() - connectedAtMs
-                if (uptime < 30_000) {
-                    consecutiveDrops++
-                    minOf(consecutiveDrops * reconnectDelayMs, 60_000L)
-                } else {
-                    consecutiveDrops = 0
-                    reconnectDelayMs
-                }
-            } else {
-                ObdConstants.BACKOFF_MS.getOrElse(failedAttempts - 1) { 30_000L }
-            }
-            delay(delayMs)
+            delay(reconnectDelayMs)
         }
     }.flowOn(Dispatchers.IO)
 
-    // ── DTC scan ──────────────────────────────────────────────────────────────
+    private fun trackFps() {
+        frameCount++
+        val now = System.currentTimeMillis()
+        if (now - lastFpsTime >= 1_000) {
+            _fps = frameCount * 1_000.0 / (now - lastFpsTime)
+            frameCount  = 0
+            lastFpsTime = now
+        }
+    }
 
     suspend fun performDtcScan(
         modules: List<DtcModuleSpec>,
@@ -416,7 +363,6 @@ class SlcanConnection(
             while (_dtcChannel.tryReceive().isSuccess) { /* drain stale */ }
 
             try {
-                // Phase 1: establish extended diagnostic session for modules that need it
                 val extModules = modules.filter { it.needsExtSession && it.extSessionFrame != null }
                 for (m in extModules) {
                     try { transport.writeLine(m.extSessionFrame!!) } catch (_: Exception) { }
@@ -424,18 +370,15 @@ class SlcanConnection(
                 }
                 if (extModules.isNotEmpty()) delay(200L)
 
-                // Phase 2: burst-send all DTC scan requests (parallel approach)
                 val buffers = mutableMapOf<Int, IsoTpBuffer>()
                 val fcSent = mutableSetOf<Int>()
                 val moduleByResp = modules.associateBy { it.responseId }
 
-                // Mark all as querying
                 modules.forEach { m ->
                     onModuleProgress?.invoke(m.name, null)
                     buffers[m.responseId] = IsoTpBuffer()
                 }
 
-                // Send all requests with 50ms between each
                 for (module in modules) {
                     val reqFrame = "t%03X8031902FF00000000\r".format(module.requestId)
                     try { transport.writeLine(reqFrame) } catch (_: Exception) {
@@ -444,9 +387,7 @@ class SlcanConnection(
                     delay(50L)
                 }
 
-                // Phase 3: single receiver loop with shared deadline
                 val deadline = System.currentTimeMillis() + 3_500L
-
                 while (results.size < modules.size && System.currentTimeMillis() < deadline) {
                     val remaining = deadline - System.currentTimeMillis()
                     if (remaining <= 0) break
@@ -455,7 +396,6 @@ class SlcanConnection(
                     val buf = buffers[frame.first] ?: continue
                     val (payload, isFF, isSF) = buf.feed(frame.second)
 
-                    // Send flow control if we got a First Frame
                     if (isFF && frame.first !in fcSent) {
                         val mod = moduleByResp[frame.first] ?: continue
                         val fcFrame = "t%03X83000000000000000\r".format(mod.requestId)
@@ -463,7 +403,6 @@ class SlcanConnection(
                         fcSent += frame.first
                     }
 
-                    // Check for completed payload
                     if (payload != null || isSF) {
                         val completedPayload = payload ?: continue
                         val mod = moduleByResp[frame.first] ?: continue
@@ -472,7 +411,6 @@ class SlcanConnection(
                     }
                 }
 
-                // Mark timed-out modules
                 for (module in modules) {
                     if (module.name !in results) {
                         onModuleProgress?.invoke(module.name, ModuleScanStatus.TIMEOUT)
@@ -489,11 +427,9 @@ class SlcanConnection(
         _dtcMutex.withLock {
             val transport = _transport ?: return emptyMap()
             val results = mutableMapOf<String, Boolean>()
-
             _dtcWatchIds = modules.map { it.responseId }.toSet()
             _dtcScanActive = true
             while (_dtcChannel.tryReceive().isSuccess) { /* drain stale */ }
-
             try {
                 for (module in modules) {
                     val reqFrame = "t%03X80414FFFFFF000000\r".format(module.requestId)
@@ -535,7 +471,7 @@ class SlcanConnection(
                 }
                 1 -> {
                     totalLen = ((data[0].toInt() and 0x0F) shl 8) or (data[1].toInt() and 0xFF)
-                    val fb = minOf(6, totalLen, data.size - 2); if (fb > 0) buf.write(data, 2, fb); received = fb  // cap by totalLen (#129)
+                    val fb = minOf(6, totalLen, data.size - 2); if (fb > 0) buf.write(data, 2, fb); received = fb
                     val fcFrame = "t%03X83000000000000000\r".format(requestId)
                     try { transport.writeLine(fcFrame) } catch (_: Exception) { }
                 }
@@ -551,12 +487,6 @@ class SlcanConnection(
         return if (buf.size() > 0) buf.toByteArray() else null
     }
 
-    // ── Freeze frame reads ─────────────────────────────────────────────────
-
-    /**
-     * Read freeze frame snapshot identification (UDS 0x19/04) from a module.
-     * Returns raw payload or null on timeout.
-     */
     suspend fun performFreezeFrameIdentification(
         module: DtcModuleSpec
     ): ByteArray? = _dtcMutex.withLock {
@@ -565,7 +495,6 @@ class SlcanConnection(
         _dtcScanActive = true
         while (_dtcChannel.tryReceive().isSuccess) { /* drain */ }
         try {
-            // UDS 0x19/04: reportDTCSnapshotIdentification
             val req = "t%03X8031904FF00000000\r".format(module.requestId)
             try { transport.writeLine(req) } catch (_: Exception) { return null }
             assembleIsotpResponse(transport, module.responseId, module.requestId, 3_000L)
@@ -575,10 +504,6 @@ class SlcanConnection(
         }
     }
 
-    /**
-     * Read a specific freeze frame record (UDS 0x19/05) for a given DTC.
-     * [dtcBytes] = 3-byte DTC (high, mid, status), [recordNumber] = snapshot record.
-     */
     suspend fun performFreezeFrameRead(
         module: DtcModuleSpec,
         dtcBytes: ByteArray,
@@ -589,8 +514,6 @@ class SlcanConnection(
         _dtcScanActive = true
         while (_dtcChannel.tryReceive().isSuccess) { /* drain */ }
         try {
-            // UDS 0x19/05: reportDTCSnapshotRecordByDTCNumber
-            // Frame: [SID=19, SF=05, DTC_high, DTC_mid, DTC_low, RecordNum]
             val req = "t%03X8061905%02X%02X%02X%02X00\r".format(
                 module.requestId,
                 dtcBytes[0].toInt() and 0xFF,
@@ -606,24 +529,10 @@ class SlcanConnection(
         }
     }
 
-    // ── NRC helpers ─────────────────────────────────────────────────────────
-
     private fun nrcLabel(code: Int): String = when (code) {
         0x31 -> "requestOutOfRange"
         0x22 -> "conditionsNotCorrect"
         0x33 -> "securityAccessDenied"
         else -> "0x%02X".format(code)
-    }
-
-    // ── FPS tracking ──────────────────────────────────────────────────────────
-
-    private fun trackFps() {
-        frameCount++
-        val now = System.currentTimeMillis()
-        if (now - lastFpsTime >= 1_000) {
-            _fps = frameCount * 1_000.0 / (now - lastFpsTime)
-            frameCount  = 0
-            lastFpsTime = now
-        }
     }
 }

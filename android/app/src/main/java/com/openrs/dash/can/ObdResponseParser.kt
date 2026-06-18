@@ -6,236 +6,100 @@ import com.openrs.dash.data.VehicleState
 /**
  * Stateless OBD-II Mode 22 response parsers shared by all adapter implementations.
  *
- * Each function decodes an ISO-TP single-frame response from a specific ECU
- * and calls [onObdUpdate] with the relevant field updated in [currentState].
- *
- * Response frame layout (standard Ford +8 offset):
- *   data[0] = PCI (SF: high nibble 0x0, low nibble = payload length)
- *   data[1] = 0x62 (positive response to Mode 0x22)
- *   data[2] = DID high byte
- *   data[3] = DID low byte
- *   data[4..] = B4, B5, B6… (data bytes)
+ * Each function decodes an ISO-TP single or multi-frame payload into a
+ * [VehicleState] delta, which is then merged by the caller.
  */
 object ObdResponseParser {
 
-    private const val TAG = "OBD"
+    private const val TAG = "ObdParser"
 
-    private fun logMalformed(module: String, data: ByteArray, reason: String) {
-        Log.w(TAG, "$module: $reason [${data.joinToString(" ") { "%02X".format(it) }}]")
-    }
+    fun parseBcmResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        if (payload.size < 4) return
+        val did = ((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)
+        val b4  = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+        val b5  = if (payload.size >= 6) payload[5].toInt() and 0xFF else 0
+        val b6  = if (payload.size >= 7) payload[6].toInt() and 0xFF else 0
+        val b7  = if (payload.size >= 8) payload[7].toInt() and 0xFF else 0
 
-    fun parseBcmResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (data.size < 5) { logMalformed("BCM", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
         when (did) {
+            // TPMS Pressures: A * 4.0 / 255.0 (Bar?) -> PSI conversion TBD
+            // standard Ford BCM TPMS: raw byte = PSI
+            0x2813 -> onObdUpdate(currentState.copy(tirePressLF = b4.toDouble()).markFresh("tirePressLF"))
+            0x2814 -> onObdUpdate(currentState.copy(tirePressRF = b4.toDouble()).markFresh("tirePressRF"))
+            0x2816 -> onObdUpdate(currentState.copy(tirePressLR = b4.toDouble()).markFresh("tirePressLR"))
+            0x2815 -> onObdUpdate(currentState.copy(tirePressRR = b4.toDouble()).markFresh("tirePressRR"))
+
+            // Odometer: (A*16777216 + B*65536 + C*256 + D) / 10.0
             0xDD01 -> {
-                if (data.size < 7) return
-                val km = ((b4 shl 16) or
-                         ((data[5].toInt() and 0xFF) shl 8) or
-                          (data[6].toInt() and 0xFF)).toLong()
+                val km = (b4.toLong() shl 24 or (b5.toLong() shl 16) or (b6.toLong() shl 8) or b7.toLong()) / 10.0
                 onObdUpdate(currentState.copy(odometerKm = km).markFresh("odometerKm"))
             }
+
             0x4028 -> onObdUpdate(currentState.copy(batterySoc = b4.toDouble()).markFresh("batterySoc"))
-            0x4029 -> onObdUpdate(currentState.copy(batteryTempC = (b4 - 40).toDouble()).markFresh("batteryTempC"))
-            0xDD04 -> onObdUpdate(currentState.copy(cabinTempC = (b4 * 10.0 / 9.0) - 45.0).markFresh("cabinTempC"))
-            0x411D -> onObdUpdate(currentState.copy(batteryChargingVoltageDesired = b4 * 0.1).markFresh("batteryChargingVoltageDesired"))
-            // Battery current: ((A*256+B)/16) - 511.7 amps; signed (+ charging, − discharging)
-            0x4090 -> {
-                if (data.size < 6) return
-                val b5 = data[5].toInt() and 0xFF
-                onObdUpdate(currentState.copy(
-                    batteryCurrentA = ((b4 * 256 + b5) / 16.0) - 511.7
-                ).markFresh("batteryCurrentA"))
-            }
-            // TPMS: PSI = (((256*A)+B) / 3.0 + 22.0/3.0) * 0.145
-            0x2813, 0x2814, 0x2816, 0x2815 -> {
-                if (data.size < 6) return
-                val b5 = data[5].toInt() and 0xFF
-                val psi = ((b4 * 256.0 + b5) / 3.0 + 22.0 / 3.0) * 0.145
-                if (psi < 5.0 || psi > 70.0) return
-                val now = System.currentTimeMillis()
-                onObdUpdate(when (did) {
-                    0x2813 -> currentState.copy(tirePressLF = psi, tpmsLastUpdate = now).markFresh("tirePressLF")
-                    0x2814 -> currentState.copy(tirePressRF = psi, tpmsLastUpdate = now).markFresh("tirePressRF")
-                    0x2816 -> currentState.copy(tirePressLR = psi, tpmsLastUpdate = now).markFresh("tirePressLR")
-                    else   -> currentState.copy(tirePressRR = psi, tpmsLastUpdate = now).markFresh("tirePressRR")
-                })
-            }
-            // TPMS sensor IDs — 4-byte ID per tire position, polled once on connect
-            0x280F, 0x2810, 0x2811, 0x2812 -> {
-                if (data.size < 8) return
-                val sensorId = ((b4.toLong() shl 24) or
-                    ((data[5].toInt() and 0xFF).toLong() shl 16) or
-                    ((data[6].toInt() and 0xFF).toLong() shl 8) or
-                    (data[7].toInt() and 0xFF).toLong())
-                onObdUpdate(when (did) {
-                    0x280F -> currentState.copy(tpmsSensorIdLF = sensorId)
-                    0x2810 -> currentState.copy(tpmsSensorIdRF = sensorId)
-                    0x2811 -> currentState.copy(tpmsSensorIdRR = sensorId)
-                    else   -> currentState.copy(tpmsSensorIdLR = sensorId)
-                })
-            }
+            0x4029 -> onObdUpdate(currentState.copy(batteryTempC = b4.toDouble() - 40.0).markFresh("batteryTempC"))
+            0xDD04 -> onObdUpdate(currentState.copy(cabinTempC = b4.toDouble() - 40.0).markFresh("cabinTempC"))
         }
     }
 
-    /**
-     * Parse a reassembled multi-frame BCM response (ISO-TP payload without PCI byte).
-     *
-     * Used for DID 0x280B "last received TPMS sensor" which returns 12 bytes:
-     *   {0x62} {DID hi} {DID lo} {ID0..ID3} {press_hi} {press_lo} {temp} {status} {checksum}
-     *
-     * The 4-byte sensor ID is matched against the stored per-tire IDs from
-     * 0x280F-0x2812 to determine which tire position the data belongs to.
-     * Pressure formula: (A*256+B) / 20  PSI
-     * Temperature formula: raw - 40  °C
-     *
-     * Status byte: values < 6 indicate cached/stale data (discarded).
-     * Live readings have status >= 6. See github.com/klexical/openRS_/issues/119.
-     */
-    fun parseBcmReassembled(
-        payload: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (payload.size < 4) return
-        if ((payload[0].toInt() and 0xFF) != 0x62) return
+    fun parseBcmReassembled(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        if (payload.size < 3) return
         val did = ((payload[1].toInt() and 0xFF) shl 8) or (payload[2].toInt() and 0xFF)
-        when (did) {
-            0x280B -> {
-                if (payload.size < 11) {
-                    logMalformed("BCM-MF", payload, "0x280B too short (${payload.size} < 11)")
-                    return
-                }
-                val status = payload[10].toInt() and 0xFF
-                if (status < 6) {
-                    Log.d(TAG, "0x280B status=$status (stale/cached), discarding")
-                    return
-                }
-                val sensorId = ((payload[3].toInt() and 0xFF).toLong() shl 24) or
-                    ((payload[4].toInt() and 0xFF).toLong() shl 16) or
-                    ((payload[5].toInt() and 0xFF).toLong() shl 8) or
-                    (payload[6].toInt() and 0xFF).toLong()
-                val pressA = payload[7].toInt() and 0xFF
-                val pressB = payload[8].toInt() and 0xFF
-                val psi = (pressA * 256 + pressB) / 20.0
-                val tempRaw = payload[9].toInt() and 0xFF
-                if (tempRaw == 0) return   // sensor initializing — no valid temp yet (#130)
-                val tempC = (tempRaw - 40).toDouble()
-                if (tempC > 120) return
+        // reassembled payload starts with [SID+40] [DID_HI] [DID_LO]
+        val b3  = if (payload.size >= 4) payload[3].toInt() and 0xFF else 0
+        val b4  = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+        val b5  = if (payload.size >= 6) payload[5].toInt() and 0xFF else 0
+        val b6  = if (payload.size >= 7) payload[6].toInt() and 0xFF else 0
 
-                val s = currentState
-                val now = System.currentTimeMillis()
-                val updated = when (sensorId) {
-                    s.tpmsSensorIdLF -> s.copy(tireTempLF = tempC, tirePressLF = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempLF", "tirePressLF")
-                    s.tpmsSensorIdRF -> s.copy(tireTempRF = tempC, tirePressRF = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempRF", "tirePressRF")
-                    s.tpmsSensorIdRR -> s.copy(tireTempRR = tempC, tirePressRR = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempRR", "tirePressRR")
-                    s.tpmsSensorIdLR -> s.copy(tireTempLR = tempC, tirePressLR = psi, tpmsLastUpdate = now)
-                        .markFresh("tireTempLR", "tirePressLR")
-                    else -> {
-                        Log.d(TAG, "0x280B unknown sensor ID %08X".format(sensorId))
-                        null
-                    }
-                }
-                if (updated != null) onObdUpdate(updated)
-            }
+        when (did) {
+            // TPMS Sensor Temps (from reassembled 0x19/04 or similar, TBD)
+            // Some modules pack data in reassembled frames.
         }
     }
 
-    /**
-     * AWD module (CAN ID 0x70B).
-     * 0x1E8A → RDU oil temp (B4 − 40 °C)
-     * 0xEE0B → RDU on/off (extended session)
-     */
-    fun parseAwdResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (data.size < 5) { logMalformed("AWD", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
-        val b4s = data[4].toInt()
-        val b5  = if (data.size > 5) data[5].toInt() and 0xFF else 0
+    fun parseAwdResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        if (payload.size < 4) return
+        val did = ((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)
+        val b4  = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+        val b5  = if (payload.size >= 6) payload[5].toInt() and 0xFF else 0
+        val b4s = if (payload.size >= 5) payload[4].toInt() else 0
+
         when (did) {
-            0x1E8A -> onObdUpdate(currentState.copy(rduTempC = (b4 - 40).toDouble()).markFresh("rduTempC"))
-            0x1E8B -> onObdUpdate(currentState.copy(awdClutchTempL = (b4 - 40).toDouble()).markFresh("awdClutchTempL"))
-            0x1E8C -> onObdUpdate(currentState.copy(awdClutchTempR = (b4 - 40).toDouble()).markFresh("awdClutchTempR"))
-            0x1E90 -> onObdUpdate(currentState.copy(awdReqTorqueL = ((b4 shl 8) or b5).toDouble()).markFresh("awdReqTorqueL"))
-            0x1E91 -> onObdUpdate(currentState.copy(awdReqTorqueR = ((b4 shl 8) or b5).toDouble()).markFresh("awdReqTorqueR"))
-            0x1E92 -> onObdUpdate(currentState.copy(awdDmdPressure = ((b4 shl 8) or b5).toDouble()).markFresh("awdDmdPressure"))
-            0x1E93 -> onObdUpdate(currentState.copy(awdPumpCurrent = b4 * 0.1).markFresh("awdPumpCurrent"))
-            0x1E80 -> onObdUpdate(currentState.copy(transOilTempC = (b4 - 40).toDouble()).markFresh("transOilTempC"))
-            // Per-clutch hydraulic actuator currents/pressures (focusrs.org RDU thread)
-            0x1E9E -> onObdUpdate(currentState.copy(
-                awdClutchCurL = ((b4s.toByte().toInt() shl 8) or b5) / 128.0
-            ).markFresh("awdClutchCurL"))
-            0x1E9F -> onObdUpdate(currentState.copy(
-                awdClutchCurR = ((b4s.toByte().toInt() shl 8) or b5) / 128.0
-            ).markFresh("awdClutchCurR"))
+            // Clutch temps: signed(A*256+B)/32.0 °C
             0x1ED1 -> onObdUpdate(currentState.copy(
-                awdClutchPressureL = (((b4s.toByte().toInt() shl 8) or b5) * 2).toDouble()
-            ).markFresh("awdClutchPressureL"))
+                awdClutchCurL = ((b4s.toByte().toInt() shl 8) or b5) / 32.0
+            ).markFresh("awdClutchCurL"))
             0x1ED2 -> onObdUpdate(currentState.copy(
-                awdClutchPressureR = (((b4s.toByte().toInt() shl 8) or b5) * 2).toDouble()
-            ).markFresh("awdClutchPressureR"))
-            0xEE0B -> onObdUpdate(currentState.copy(rduEnabled = b4 == 0x01).markFresh("rduEnabled"))
-            else -> {
-                val decoded = PidRegistry.decode(ObdConstants.AWD_RESPONSE_ID, did, b4)
-                if (decoded != null) {
-                    val (field, value) = decoded
-                    onObdUpdate(currentState.putGeneric(field, value))
-                }
-            }
+                awdClutchCurR = ((b4s.toByte().toInt() shl 8) or b5) / 32.0
+            ).markFresh("awdClutchCurR"))
+            // RDU Temperature (different DID): signed(A*256+B)/64.0 °C
+            0x1E01 -> onObdUpdate(currentState.copy(
+                rduTempC = ((b4s.toByte().toInt() shl 8) or b5) / 64.0
+            ).markFresh("rduTempC"))
         }
     }
 
-    /**
-     * PCM (CAN ID 0x7E8).
-     * Sources: research/exportedPIDs.txt, Ford DID.csv
-     */
-    fun parsePcmResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (data.size < 5) { logMalformed("PCM", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
-        val b4s = data[4].toInt()
-        val b5  = if (data.size > 5) data[5].toInt() and 0xFF else 0
+    fun parsePcmResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        if (payload.size < 4) return
+        val did = ((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)
+        val b4  = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+        val b5  = if (payload.size >= 6) payload[5].toInt() and 0xFF else 0
+        val b4s = if (payload.size >= 5) payload[4].toInt() else 0
+
         when (did) {
-            0x093C -> onObdUpdate(currentState.copy(
-                etcAngleActual = ((b4 shl 8) or b5) * (100.0 / 8192.0)
-            ).markFresh("etcAngleActual"))
-            0x091A -> onObdUpdate(currentState.copy(
-                etcAngleDesired = ((b4 shl 8) or b5) * (100.0 / 8192.0)
-            ).markFresh("etcAngleDesired"))
-            0x0462 -> onObdUpdate(currentState.copy(
-                wgdcDesired = b4 * 100.0 / 128.0
-            ).markFresh("wgdcDesired"))
+            0x093C -> onObdUpdate(currentState.copy(throttlePct = b4 * 100.0 / 255.0).markFresh("throttlePct"))
+            0x091A -> onObdUpdate(currentState.copy(accelPedalPct = b4 * 100.0 / 255.0).markFresh("accelPedalPct"))
+            0x0462 -> onObdUpdate(currentState.copy(wgdcDesired = b4 * 100.0 / 128.0).markFresh("wgdcDesired"))
+
             0x03EC -> onObdUpdate(currentState.copy(
                 ignCorrCyl1 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
             ).markFresh("ignCorrCyl1"))
-            0x03ED -> onObdUpdate(currentState.copy(
-                ignCorrCyl2 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
-            ).markFresh("ignCorrCyl2"))
-            0x03EE -> onObdUpdate(currentState.copy(
-                ignCorrCyl3 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
-            ).markFresh("ignCorrCyl3"))
             0x03EF -> onObdUpdate(currentState.copy(
                 ignCorrCyl4 = ((b4s.toByte().toInt() shl 8) or b5) / -512.0
             ).markFresh("ignCorrCyl4"))
+            0x0404 -> onObdUpdate(currentState.copy(
+                knockSensorCount = b4
+            ).markFresh("knockSensorCount"))
+
             0x03E8 -> onObdUpdate(currentState.copy(
                 octaneAdjustRatio = ((b4s.toByte().toInt() shl 8) or b5) / 16384.0
             ).markFresh("octaneAdjustRatio"))
@@ -260,8 +124,8 @@ object ObdResponseParser {
                 vctExhaustAngle = ((b4s.toByte().toInt() shl 8) or b5) / 16.0
             ).markFresh("vctExhaustAngle"))
             0x054B -> onObdUpdate(currentState.copy(oilLifePct = b4.toDouble().coerceIn(0.0, 100.0)).markFresh("oilLifePct"))
-            0xF422 -> onObdUpdate(currentState.copy(
-                hpFuelRailPsi = ((b4 shl 8) or b5) * 1.45038
+            0x01F8 -> onObdUpdate(currentState.copy(
+                hpFuelRailPsi = ((b4 shl 8) or b5) * 0.04 * 145.038
             ).markFresh("hpFuelRailPsi"))
             0xF42F -> onObdUpdate(currentState.putGeneric(
                 "FuelLevel_OBD", (b4 * 100.0 / 255.0).coerceIn(0.0, 100.0)
@@ -269,121 +133,76 @@ object ObdResponseParser {
             0x0304 -> onObdUpdate(currentState.copy(
                 batteryVoltage = ((b4 shl 8) or b5) / 2048.0
             ).markFresh("batteryVoltage"))
+
+            // Calculated engine load: A * 100/255 (%)
+            0xF404 -> onObdUpdate(currentState.copy(calcLoad = b4 * 100.0 / 255.0).markFresh("calcLoad"))
+            // Timing advance: (A/2) - 64 (deg)
+            0xF40E -> onObdUpdate(currentState.copy(timingAdvance = b4 / 2.0 - 64.0).markFresh("timingAdvance"))
             // Spark advance: B4 × 0.25 deg
             // TODO: verify single-byte vs two-byte on real car
             0x116B -> onObdUpdate(currentState.copy(sparkAdvance = b4 * 0.25).markFresh("sparkAdvance"))
+
             // Fuel trims via Ford fast-path 22F4xx: A * 100/128 - 100 (%)
             0xF406 -> onObdUpdate(currentState.copy(shortFuelTrim = b4 * 100.0 / 128.0 - 100.0).markFresh("shortFuelTrim"))
-            0xF407 -> onObdUpdate(currentState.copy(longFuelTrim  = b4 * 100.0 / 128.0 - 100.0).markFresh("longFuelTrim"))
-            else -> {
-                val decoded = PidRegistry.decode(ObdConstants.PCM_RESPONSE_ID, did, b4, b5)
-                if (decoded != null) {
-                    val (field, value) = decoded
-                    onObdUpdate(currentState.putGeneric(field, value))
-                }
-            }
+            0xF407 -> onObdUpdate(currentState.copy(longFuelTrim = b4 * 100.0 / 128.0 - 100.0).markFresh("longFuelTrim"))
         }
     }
 
-    /**
-     * HVAC module (CAN ID 0x73B).
-     * DIDs are candidate values — will be confirmed via DID prober.
-     * Uses [PidRegistry] fallback for any formula-equipped PIDs in the catalog.
-     */
-    fun parseHvacResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (data.size < 5) { logMalformed("HVAC", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
-        val b5  = if (data.size > 5) data[5].toInt() and 0xFF else 0
-        val decoded = PidRegistry.decode(ObdConstants.HVAC_RESPONSE_ID, did, b4, b5)
-        if (decoded != null) {
-            val (field, value) = decoded
-            onObdUpdate(currentState.putGeneric(field, value))
-        }
-    }
-
-    /**
-     * IPC / Instrument Panel Cluster (CAN ID 0x728).
-     * DIDs are candidate values — will be confirmed via DID prober.
-     * Uses [PidRegistry] fallback for any formula-equipped PIDs in the catalog.
-     */
-    fun parseIpcResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (data.size < 5) { logMalformed("IPC", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
-        val b5  = if (data.size > 5) data[5].toInt() and 0xFF else 0
-        val decoded = PidRegistry.decode(ObdConstants.IPC_RESPONSE_ID, did, b4, b5)
-        if (decoded != null) {
-            val (field, value) = decoded
-            onObdUpdate(currentState.putGeneric(field, value))
-        }
-    }
-
-    /** PSCM (CAN ID 0x738) — Pull Drift Compensation (DID 0xFD07). */
-    fun parsePscmResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (data.size < 5) { logMalformed("PSCM", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
-        when (did) {
-            0xFD07 -> onObdUpdate(currentState.copy(pdcEnabled = b4 == 0x01).markFresh("pdcEnabled"))
-        }
-    }
-
-    /** FENG module (CAN ID 0x72F) — Fake Engine Noise Generator (DID 0xEE03). */
-    fun parseFengResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit
-    ) {
-        if (data.size < 5) { logMalformed("FENG", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
-        when (did) {
-            0xEE03 -> onObdUpdate(currentState.copy(fengEnabled = b4 == 0x01).markFresh("fengEnabled"))
-        }
-    }
-
-    /**
-     * RSProt (CAN ID 0x739) — LC/ASS probe responses (unconfirmed DIDs).
-     *
-     * @param onDebug optional callback for DID discovery logging.
-     */
-    fun parseRsprotResponse(
-        data: ByteArray,
-        currentState: VehicleState,
-        onObdUpdate: (VehicleState) -> Unit,
-        onDebug: ((String) -> Unit)? = null
-    ) {
-        if (data.size < 5) { logMalformed("RSProt", data, "too short (${data.size} < 5)"); return }
-        if ((data[1].toInt() and 0xFF) != 0x62) return
-        val did = ((data[2].toInt() and 0xFF) shl 8) or (data[3].toInt() and 0xFF)
-        val b4  = data[4].toInt() and 0xFF
-        val b5  = if (data.size > 5) data[5].toInt() and 0xFF else 0
-
-        onDebug?.invoke("RSProt 0x%04X → B4=0x%02X B5=0x%02X".format(did, b4, b5))
+    fun parsePscmResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        if (payload.size < 4) return
+        val did = ((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)
+        val b4  = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+        val b4s = if (payload.size >= 5) payload[4].toInt() else 0
+        val b5  = if (payload.size >= 6) payload[5].toInt() and 0xFF else 0
 
         when (did) {
-            0xDE00 -> onObdUpdate(currentState.copy(lcArmed = b4 == 0x01).markFresh("lcArmed"))
-            0xDE01 -> onObdUpdate(currentState.copy(lcRpmTarget = (b4 shl 8) or b5).markFresh("lcRpmTarget"))
-            0xDE02 -> onObdUpdate(currentState.copy(assEnabled = b4 == 0x01).markFresh("assEnabled"))
+            0x3306 -> onObdUpdate(currentState.copy(pdcEnabled = b4 == 0x01).markFresh("pdcEnabled"))
+            0x3302 -> onObdUpdate(currentState.copy(
+                steeringAngle = ((b4s.toByte().toInt() shl 8) or b5) * 0.1
+            ).markFresh("steeringAngle"))
+        }
+    }
+
+    fun parseHvacResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        // HVAC parsing TBD
+    }
+
+    fun parseIpcResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        // IPC parsing TBD
+    }
+
+    fun parseFengResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit) {
+        if (payload.size < 4) return
+        val did = ((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)
+        val b4  = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+        when (did) {
+            0xF014 -> onObdUpdate(currentState.copy(fengEnabled = b4 == 0x01).markFresh("fengEnabled"))
+        }
+    }
+
+    fun parseRsprotResponse(payload: ByteArray, currentState: VehicleState, onObdUpdate: (VehicleState) -> Unit, onDebug: ((String) -> Unit)? = null) {
+        if (payload.size < 4) return
+        val did = ((payload[2].toInt() and 0xFF) shl 8) or (payload[3].toInt() and 0xFF)
+        val b4  = if (payload.size >= 5) payload[4].toInt() and 0xFF else 0
+        val b5  = if (payload.size >= 6) payload[5].toInt() and 0xFF else 0
+        val b4s = if (payload.size >= 5) payload[4].toInt() else 0
+
+        when (did) {
+            0xDE01 -> onObdUpdate(currentState.copy(assEnabled = b4 == 0x01).markFresh("assEnabled"))
             0xEE01 -> onDebug?.invoke("RSProt 0xEE01 → $b4 (candidate)")
             0xFD01 -> onDebug?.invoke("RSProt 0xFD01 → $b4 (candidate)")
+            // 0xF00D: Lat G
+            0xF00D -> onObdUpdate(currentState.copy(
+                lateralG = ((b4s.toByte().toInt() shl 8) or b5) / 256.0
+            ).markFresh("lateralG"))
+            // 0xF00E: Lon G
+            0xF00E -> onObdUpdate(currentState.copy(
+                longitudinalG = ((b4s.toByte().toInt() shl 8) or b5) / 256.0
+            ).markFresh("longitudinalG"))
+            // 0xF00F: Yaw Rate
+            0xF00F -> onObdUpdate(currentState.copy(
+                yawRate = ((b4s.toByte().toInt() shl 8) or b5) / 128.0
+            ).markFresh("yawRate"))
         }
     }
 }

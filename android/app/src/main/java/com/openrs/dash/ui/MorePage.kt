@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
     firmwareApi: FirmwareCommandSender? = null,
     onOpenDock: () -> Unit = {},
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val isFw   by OpenRSDashApp.instance.isOpenRsFirmware.collectAsState()
     val fwLabel by OpenRSDashApp.instance.firmwareVersionLabel.collectAsState()
     val devStatus by OpenRSDashApp.instance.deviceStatus.collectAsState()
@@ -84,7 +85,7 @@ import kotlinx.coroutines.launch
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.NavBarHeight),
+            .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.navBarPad),
         verticalArrangement = Arrangement.spacedBy(SectionGap)
     ) {
 
@@ -441,6 +442,54 @@ import kotlinx.coroutines.launch
 
                     MonoLabel("Polled via extended diagnostic session (60 s cycle).", 9.sp, Dim)
                 }
+            }
+        }
+
+        // ══════════════════════════════════════════════════════════════════
+        // Zone C — Reverse Engineering Tools
+        // ══════════════════════════════════════════════════════════════════
+        SectionLabel("REVERSE ENGINEERING", modifier = pageEntrance(4, pageEntered))
+
+        val isEngRecording by com.openrs.dash.diagnostics.EngineeringLogger.isRecording.collectAsState()
+        val engFrames by com.openrs.dash.diagnostics.EngineeringLogger.framesLogged.collectAsState()
+        val engLines by com.openrs.dash.diagnostics.EngineeringLogger.csvLinesLogged.collectAsState()
+
+        Column(
+            modifier = pageEntrance(5, pageEntered)
+                .fillMaxWidth()
+                .background(Surf2, RoundedCornerShape(10.dp))
+                .border(CardBorder, Brd, RoundedCornerShape(10.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            UIText("Engineering Logger", 14.sp, Frost, FontWeight.SemiBold)
+            MonoLabel("Logs 100% of raw CAN frames and 50Hz parsed vehicle state data to disk for correlation analysis. Will auto-ZIP and share when stopped.", 10.sp, Dim, letterSpacing = 0.2.sp)
+            
+            if (isEngRecording) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    MonoLabel("Raw Frames: $engFrames", 11.sp, Warn)
+                    MonoLabel("50Hz Rows: $engLines", 11.sp, Warn)
+                }
+            }
+
+            Box(
+                Modifier.fillMaxWidth()
+                    .background(if (isEngRecording) Warn.copy(alpha = 0.15f) else Surf2, RoundedCornerShape(8.dp))
+                    .border(1.dp, if (isEngRecording) Warn else Brd, RoundedCornerShape(8.dp))
+                    .clickable { 
+                        haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                        com.openrs.dash.diagnostics.EngineeringLogger.toggle(context) 
+                    }
+                    .padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                MonoLabel(
+                    if (isEngRecording) "STOP & SHARE LOGS" else "START ENGINEERING LOG",
+                    12.sp,
+                    if (isEngRecording) Warn else Frost,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.5.sp
+                )
             }
         }
 

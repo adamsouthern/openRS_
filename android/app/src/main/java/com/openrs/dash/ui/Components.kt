@@ -35,6 +35,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -137,6 +138,7 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
     indicator: BandPattern = BandPattern.NONE,
     sub: String = "",
     sparklineData: List<Float>? = null,
+    lastUpdateMs: Long? = null,
 ) {
     val isPlaceholder = value == "— —"
     val displayColor = if (isPlaceholder) {
@@ -146,6 +148,14 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
         )
         Dim.copy(alpha = textMutedAlpha(alpha))
     } else valueColor
+
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     Column(
         modifier
@@ -178,9 +188,17 @@ import com.openrs.dash.ui.Tokens.HeroInnerV
                 fillAlpha = 0.10f
             )
         }
-        if (sub.isNotEmpty()) {
-            Spacer(Modifier.height(1.dp))
-            MonoLabel(sub, 7.sp, Dim.copy(alpha = textMutedAlpha(0.6f) * 0.75f), letterSpacing = 0.2.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            if (sub.isNotEmpty()) {
+                MonoLabel(sub, 7.sp, Dim.copy(alpha = textMutedAlpha(0.6f) * 0.75f), letterSpacing = 0.2.sp, modifier = Modifier.padding(top = 1.dp))
+            } else {
+                Spacer(Modifier.width(1.dp))
+            }
+            if (lastUpdateMs != null && lastUpdateMs > 0 && !isPlaceholder) {
+                val elapsedSec = ((nowMs - lastUpdateMs) / 1000L).coerceAtLeast(0L)
+                val timeStr = if (elapsedSec >= 60) "${elapsedSec / 60}m" else "${elapsedSec}s"
+                MonoLabel(timeStr, 7.sp, Dim.copy(alpha = 0.4f), modifier = Modifier.padding(top = 1.dp))
+            }
         }
     }
 }

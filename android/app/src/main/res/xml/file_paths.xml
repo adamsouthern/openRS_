@@ -4,4 +4,6 @@
     <files-path name="diagnostics" path="diagnostics/" />
     <!-- Allows FileProvider to serve downloaded APK updates for installation -->
     <cache-path name="updates" path="updates/" />
+    <!-- Allows sharing reverse engineering logs -->
+    <cache-path name="eng_logs" path="eng_logs/" />
 </paths>

@@ -4,95 +4,79 @@ package com.openrs.dash.can
  * Shared OBD polling constants for all CAN adapter implementations.
  *
  * Contains ISO-TP query frames (SLCAN-formatted), ECU response CAN IDs,
- * polling intervals, and UDS extended-session open frames.
- *
- * All frames target the Ford Focus RS MK3 HS-CAN bus (500 kbps).
+ * polling intervals, and UDS extended-session open commands.
  */
 object ObdConstants {
 
-    val BACKOFF_MS = listOf(5_000L, 15_000L, 30_000L)
-
-    const val SLCAN_INIT = "C\rS6\rO\r"
-
-    // ── BCM OBD Mode 22 (0x726 → 0x72E) ─────────────────────────────────────
+    // ── Body Control Module (BCM 0x726 → 0x72E) ─────────────────────────────
+    // Polled in its own background loop at BCM_POLL_INTERVAL_MS.
+    const val BCM_REQUEST_ID  = 0x726
     const val BCM_RESPONSE_ID = 0x72E
 
-    const val BCM_QUERY_SOC        = "t72680322402800000000\r"
-    const val BCM_QUERY_BATT_TEMP  = "t72680322402900000000\r"
-    const val BCM_QUERY_BATT_CURRENT = "t72680322409000000000\r"  // 0x4090: ((A*256+B)/16)-511.7 amps
-    const val BCM_QUERY_CABIN_TEMP = "t72680322DD0400000000\r"
-    const val BCM_QUERY_CHARGE_V_DESIRED = "t72680322411D00000000\r"
-    const val BCM_QUERY_TPMS_LF   = "t72680322281300000000\r"
-    const val BCM_QUERY_TPMS_RF   = "t72680322281400000000\r"
-    const val BCM_QUERY_TPMS_LR   = "t72680322281600000000\r"
-    const val BCM_QUERY_TPMS_RR   = "t72680322281500000000\r"
+    // TPMS PIDs (UDS Mode 22)
+    const val BCM_QUERY_TPMS_ID_LF = "t72680322281300000000\r"
+    const val BCM_QUERY_TPMS_ID_RF = "t72680322281400000000\r"
+    const val BCM_QUERY_TPMS_ID_LR = "t72680322281600000000\r"
+    const val BCM_QUERY_TPMS_ID_RR = "t72680322281500000000\r"
 
-    // TPMS "last received sensor" — returns sensor ID + pressure + temp in one
-    // multi-frame response (12 bytes). Polled every BCM cycle; each response
-    // contains whichever tire the BCM heard from most recently.
-    const val BCM_QUERY_TPMS_LAST = "t72680322280B00000000\r"
+    const val BCM_QUERY_TPMS_PSI_LF = "t72680322281300000000\r"
+    const val BCM_QUERY_TPMS_PSI_RF = "t72680322281400000000\r"
+    const val BCM_QUERY_TPMS_PSI_LR = "t72680322281600000000\r"
+    const val BCM_QUERY_TPMS_PSI_RR = "t72680322281500000000\r"
 
-    val BCM_QUERIES = listOf(
-        BCM_QUERY_SOC, BCM_QUERY_BATT_TEMP, BCM_QUERY_BATT_CURRENT, BCM_QUERY_CABIN_TEMP,
-        BCM_QUERY_CHARGE_V_DESIRED,
-        BCM_QUERY_TPMS_LF, BCM_QUERY_TPMS_RF, BCM_QUERY_TPMS_LR, BCM_QUERY_TPMS_RR,
-        BCM_QUERY_TPMS_LAST
-    )
-
-    // TPMS sensor ID queries — polled once on connect to build the ID→position map.
-    // Each returns a 4-byte sensor ID in a single-frame response.
-    const val BCM_QUERY_TPMS_ID_LF = "t72680322280F00000000\r"
-    const val BCM_QUERY_TPMS_ID_RF = "t72680322281000000000\r"
-    const val BCM_QUERY_TPMS_ID_RR = "t72680322281100000000\r"
-    const val BCM_QUERY_TPMS_ID_LR = "t72680322281200000000\r"
     val BCM_TPMS_ID_QUERIES = listOf(
         BCM_QUERY_TPMS_ID_LF, BCM_QUERY_TPMS_ID_RF,
-        BCM_QUERY_TPMS_ID_RR, BCM_QUERY_TPMS_ID_LR
+        BCM_QUERY_TPMS_ID_LR, BCM_QUERY_TPMS_ID_RR
     )
 
-    // ISO-TP Flow Control frame sent to BCM (0x726) after receiving a First Frame
-    const val BCM_FLOW_CONTROL = "t72683000000000000000\r"
+    // Interior / Misc BCM
+    const val BCM_QUERY_ODOMETER    = "t72680322DD0100000000\r"
+    const val BCM_QUERY_BATT_SOC    = "t72680322402800000000\r"
+    const val BCM_QUERY_BATT_TEMP   = "t72680322402900000000\r"
+    const val BCM_QUERY_CABIN_TEMP  = "t72680322DD0400000000\r"
 
-    const val BCM_QUERY_ODOMETER   = "t72680322DD0100000000\r"
+    val BCM_QUERIES = listOf(
+        BCM_QUERY_TPMS_PSI_LF, BCM_QUERY_TPMS_PSI_RF,
+        BCM_QUERY_TPMS_PSI_LR, BCM_QUERY_TPMS_PSI_RR,
+        BCM_QUERY_ODOMETER, BCM_QUERY_BATT_SOC, BCM_QUERY_BATT_TEMP,
+        BCM_QUERY_CABIN_TEMP
+    )
+
     const val BCM_POLL_INTERVAL_MS = 30_000L
     const val BCM_QUERY_GAP_MS     =    300L
     const val BCM_INITIAL_DELAY_MS =  5_000L
 
-    // ── AWD module OBD Mode 22 (0x703 → 0x70B) ──────────────────────────────
-    const val AWD_RESPONSE_ID      = 0x70B
-    const val AWD_QUERY_RDU_TEMP       = "t703803221E8A00000000\r"
-    const val AWD_QUERY_CLUTCH_TEMP_L  = "t703803221E8B00000000\r"  // candidate: left clutch temp
-    const val AWD_QUERY_CLUTCH_TEMP_R  = "t703803221E8C00000000\r"  // candidate: right clutch temp
-    const val AWD_QUERY_REQ_TORQUE_L   = "t703803221E9000000000\r"  // candidate: left requested torque
-    const val AWD_QUERY_REQ_TORQUE_R   = "t703803221E9100000000\r"  // candidate: right requested torque
-    const val AWD_QUERY_DMD_PRESSURE   = "t703803221E9200000000\r"  // candidate: demanded pressure
-    const val AWD_QUERY_PUMP_CURRENT   = "t703803221E9300000000\r"  // candidate: pump motor current
-    const val AWD_QUERY_TRANS_OIL_TEMP = "t703803221E8000000000\r"  // candidate: sump oil temp
-    // Per-clutch hydraulic actuator telemetry (focusrs.org RDU tuning thread)
-    const val AWD_QUERY_CLUTCH_CUR_L   = "t703803221E9E00000000\r"  // 0x1E9E: ((sgn(A)*256)+B)/128 amps
-    const val AWD_QUERY_CLUTCH_CUR_R   = "t703803221E9F00000000\r"  // 0x1E9F: ((sgn(A)*256)+B)/128 amps
-    const val AWD_QUERY_CLUTCH_PRESS_L = "t703803221ED100000000\r"  // 0x1ED1: ((sgn(A)*256)+B)*2 mBar
-    const val AWD_QUERY_CLUTCH_PRESS_R = "t703803221ED200000000\r"  // 0x1ED2: ((sgn(A)*256)+B)*2 mBar
+
+    // ── All-Wheel Drive Module (AWD 0x760 → 0x768) ──────────────────────────
+    // Polled in its own background loop at AWD_POLL_INTERVAL_MS.
+    const val AWD_REQUEST_ID  = 0x760
+    const val AWD_RESPONSE_ID = 0x768
+
+    const val AWD_QUERY_CLUTCH_TEMP_L = "t760803221ED100000000\r"
+    const val AWD_QUERY_CLUTCH_TEMP_R = "t760803221ED200000000\r"
+    const val AWD_QUERY_REAR_TEMP     = "t760803221E0100000000\r"
+
     val AWD_QUERIES = listOf(
-        AWD_QUERY_RDU_TEMP,
         AWD_QUERY_CLUTCH_TEMP_L, AWD_QUERY_CLUTCH_TEMP_R,
-        AWD_QUERY_REQ_TORQUE_L, AWD_QUERY_REQ_TORQUE_R,
-        AWD_QUERY_DMD_PRESSURE, AWD_QUERY_PUMP_CURRENT,
-        AWD_QUERY_TRANS_OIL_TEMP,
-        AWD_QUERY_CLUTCH_CUR_L, AWD_QUERY_CLUTCH_CUR_R,
-        AWD_QUERY_CLUTCH_PRESS_L, AWD_QUERY_CLUTCH_PRESS_R
+        AWD_QUERY_REAR_TEMP
     )
 
-    // ── PCM OBD Mode 22 (0x7E0 → 0x7E8) ─────────────────────────────────────
+    const val AWD_POLL_INTERVAL_MS = 30_000L
+    const val AWD_QUERY_GAP_MS     =    100L
+    const val AWD_INITIAL_DELAY_MS = 10_000L
+
+
+    // ── Powertrain Control Module (PCM 0x7E0 → 0x7E8) ───────────────────────
+    // Polled in its own background loop at PCM_POLL_INTERVAL_MS.
+    const val PCM_REQUEST_ID  = 0x7E0
     const val PCM_RESPONSE_ID = 0x7E8
 
     const val PCM_QUERY_ETC_ACTUAL   = "t7E080322093C00000000\r"
     const val PCM_QUERY_ETC_DESIRED  = "t7E080322091A00000000\r"
     const val PCM_QUERY_WGDC         = "t7E080322046200000000\r"
     const val PCM_QUERY_KR_CYL1      = "t7E08032203EC00000000\r"
-    const val PCM_QUERY_KR_CYL2      = "t7E08032203ED00000000\r"
-    const val PCM_QUERY_KR_CYL3      = "t7E08032203EE00000000\r"
     const val PCM_QUERY_KR_CYL4      = "t7E08032203EF00000000\r"
+    const val PCM_QUERY_KNOCK_COUNT  = "t7E080322040400000000\r"
     const val PCM_QUERY_OAR          = "t7E08032203E800000000\r"
     const val PCM_QUERY_CHARGE_AIR   = "t7E080322046100000000\r"
     const val PCM_QUERY_CAT_TEMP     = "t7E080322F43C00000000\r"
@@ -103,29 +87,40 @@ object ObdConstants {
     const val PCM_QUERY_VCT_INTAKE   = "t7E080322031800000000\r"
     const val PCM_QUERY_VCT_EXHAUST  = "t7E080322031900000000\r"
     const val PCM_QUERY_OIL_LIFE     = "t7E080322054B00000000\r"
-    const val PCM_QUERY_HP_FUEL_RAIL = "t7E080322F42200000000\r"
+    const val PCM_QUERY_HP_FUEL_RAIL = "t7E08032201F800000000\r"
     const val PCM_QUERY_FUEL_LEVEL   = "t7E080322F42F00000000\r"
     const val PCM_QUERY_BATTERY      = "t7E080322030400000000\r"
-    const val PCM_QUERY_SPARK_ADV   = "t7E080322116B00000000\r"
+    const val PCM_QUERY_CALC_LOAD     = "t7E080322F40400000000\r"
+    const val PCM_QUERY_TIMING_ADV   = "t7E080322F40E00000000\r"
+    const val PCM_QUERY_SPARK_ADV    = "t7E080322116B00000000\r"
+
     // Fuel trims via Ford fast-path 22F4xx (maps to OBD Mode 01 PIDs at Mode 22 rates)
-    const val PCM_QUERY_STFT         = "t7E080322F40600000000\r"  // 0xF406: A*100/128 - 100 (%)
-    const val PCM_QUERY_LTFT         = "t7E080322F40700000000\r"  // 0xF407: A*100/128 - 100 (%)
-    val PCM_QUERIES = listOf(
+    const val PCM_QUERY_STFT         = "t7E080322F40600000000\r"
+    const val PCM_QUERY_LTFT         = "t7E080322F40700000000\r"
+
+    val PCM_FAST_QUERIES = listOf(
+        PCM_QUERY_CALC_LOAD, PCM_QUERY_TIMING_ADV,
+        PCM_QUERY_KR_CYL1, PCM_QUERY_KR_CYL4, PCM_QUERY_KNOCK_COUNT,
         PCM_QUERY_ETC_ACTUAL, PCM_QUERY_ETC_DESIRED,
         PCM_QUERY_WGDC,
-        PCM_QUERY_KR_CYL1, PCM_QUERY_KR_CYL2, PCM_QUERY_KR_CYL3, PCM_QUERY_KR_CYL4,
-        PCM_QUERY_OAR,
-        PCM_QUERY_CHARGE_AIR, PCM_QUERY_CAT_TEMP,
         PCM_QUERY_AFR_ACTUAL, PCM_QUERY_AFR_DESIRED,
         PCM_QUERY_TIP_ACTUAL, PCM_QUERY_TIP_DESIRED,
         PCM_QUERY_VCT_INTAKE, PCM_QUERY_VCT_EXHAUST,
-        PCM_QUERY_OIL_LIFE, PCM_QUERY_HP_FUEL_RAIL, PCM_QUERY_FUEL_LEVEL,
-        PCM_QUERY_BATTERY, PCM_QUERY_SPARK_ADV,
+        PCM_QUERY_SPARK_ADV,
         PCM_QUERY_STFT, PCM_QUERY_LTFT
     )
-    const val PCM_POLL_INTERVAL_MS  = 30_000L
-    const val PCM_QUERY_GAP_MS      =    200L
-    const val PCM_INITIAL_DELAY_MS  = 20_000L
+    val PCM_SLOW_QUERIES = listOf(
+        PCM_QUERY_OAR,
+        PCM_QUERY_CHARGE_AIR, PCM_QUERY_CAT_TEMP,
+        PCM_QUERY_OIL_LIFE, PCM_QUERY_HP_FUEL_RAIL, PCM_QUERY_FUEL_LEVEL,
+        PCM_QUERY_BATTERY
+    )
+
+    const val PCM_FAST_POLL_INTERVAL_MS = 2_000L
+    const val PCM_SLOW_POLL_INTERVAL_MS = 30_000L
+    const val PCM_QUERY_GAP_MS      =    100L
+    const val PCM_INITIAL_DELAY_MS  =  5_000L
+
 
     // ── IPC module (candidate 0x720 → 0x728, DIDs TBD) ───────────────────────
     // Address unconfirmed — common Ford IPC addresses: 0x720, 0x760.
@@ -139,45 +134,51 @@ object ObdConstants {
     const val HVAC_REQUEST_ID  = 0x733
     const val HVAC_RESPONSE_ID = 0x73B
 
+
     // ── Extended diagnostic session (UDS 10 03 + Mode 22) ────────────────────
     const val PSCM_RESPONSE_ID   = 0x738
     const val FENG_RESPONSE_ID   = 0x72F
     const val RSPROT_RESPONSE_ID = 0x739
 
     const val EXT_SESSION_BCM    = "t72680210030000000000\r"
-    const val EXT_SESSION_AWD    = "t70380210030000000000\r"
     const val EXT_SESSION_PSCM   = "t73080210030000000000\r"
     const val EXT_SESSION_FENG   = "t72780210030000000000\r"
     const val EXT_SESSION_RSPROT = "t73180210030000000000\r"
 
-    const val AWD_QUERY_RDU_STATUS = "t70380322ee0b00000000\r"
-    const val PSCM_QUERY_PDC       = "t73080322fd0700000000\r"
-    const val FENG_QUERY_STATUS    = "t72780322ee0300000000\r"
+    const val EXT_QUERY_STEER_ANGLE = "t73080322330200000000\r"
+    const val EXT_QUERY_YAW_RATE    = "t73180322F00F00000000\r"
+    const val EXT_QUERY_LAT_G       = "t73180322F00D00000000\r"
+    const val EXT_QUERY_LON_G       = "t73180322F00E00000000\r"
 
-    val RSPROT_PROBE_QUERIES = listOf(
-        "t73180322de0000000000\r",
-        "t73180322de0100000000\r",
-        "t73180322de0200000000\r",
-        "t73180322ee0100000000\r",
-        "t73180322fd0100000000\r"
-    )
-    const val EXT_POLL_INTERVAL_MS = 60_000L
+    const val EXT_POLL_INTERVAL_MS =  200L
+    const val EXT_SESSION_GAP_MS   = 1000L
     const val EXT_INITIAL_DELAY_MS = 15_000L
-    const val EXT_SESSION_GAP_MS   =    150L
-    const val EXT_QUERY_GAP_MS     =    300L
 
-    val OBD_RESPONSE_IDS = setOf(
+    val EXT_RESPONSE_IDS = listOf(
         BCM_RESPONSE_ID, AWD_RESPONSE_ID, PCM_RESPONSE_ID,
-        PSCM_RESPONSE_ID, FENG_RESPONSE_ID, RSPROT_RESPONSE_ID,
-        HVAC_RESPONSE_ID, IPC_RESPONSE_ID
+        PSCM_RESPONSE_ID, FENG_RESPONSE_ID, RSPROT_RESPONSE_ID
     )
 
-    /** Build a Mode 22 SLCAN query frame for any ECU request ID + DID. */
-    fun buildSlcanQuery(requestId: Int, did: Int): String =
-        "t%03X80322%04X00000000\r".format(requestId, did)
+    const val SLCAN_INIT           = "C\rS6\rO\r"
+    const val BCM_FLOW_CONTROL     = "t72683000000000000000\r"
+    const val EXT_SESSION_AWD      = "t76080210030000000000\r"
+    const val AWD_QUERY_RDU_STATUS = "t760803221E0000000000\r"
+    const val PSCM_QUERY_PDC       = "t73080322330600000000\r"
+    const val FENG_QUERY_STATUS    = "t72780322F01400000000\r"
+    val RSPROT_PROBE_QUERIES = listOf(
+        "t73180322EE0100000000\r",
+        "t73180322FD0100000000\r"
+    )
+    val OBD_RESPONSE_IDS = listOf(
+        PCM_RESPONSE_ID, BCM_RESPONSE_ID, AWD_RESPONSE_ID,
+        PSCM_RESPONSE_ID, FENG_RESPONSE_ID, RSPROT_RESPONSE_ID,
+        IPC_RESPONSE_ID, HVAC_RESPONSE_ID
+    )
+    val BACKOFF_MS = listOf(1000L, 5000L, 10000L)
+    const val EXT_QUERY_GAP_MS = 50L
 
     /**
-     * Extract the DID from an SLCAN Mode 22 query string.
+     * Extracts the 4-digit hex DID from an SLCAN Mode 22 query string.
      * e.g. "t7E08032203ED00000000\r" → 0x03ED
      */
     fun extractDid(query: String): Int? {

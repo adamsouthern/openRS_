@@ -510,22 +510,27 @@ class CanDataService : Service() {
             if (AppSettings.getAutoRecordDrives(this@CanDataService)) {
                 launch {
                     val recorder = OpenRSDashApp.instance.driveRecorder
-                    var autoStarted = false
-                    OpenRSDashApp.instance.vehicleState.collect { vs ->
-                        if (autoStarted) return@collect
-                        if (!vs.isConnected) return@collect
-                        if (vs.rpm <= AUTO_START_MIN_RPM) return@collect
-                        autoStarted = true
+                    OpenRSDashApp.instance.vehicleState.first { vs ->
+                        vs.isConnected && vs.rpm > AUTO_START_MIN_RPM
+                    }
 
-                        val ds = recorder.driveState.value
-                        val canResume = ds.isRecording && ds.isPaused &&
-                            recorder.pausedDurationMs() in 1L..AUTO_RESUME_WINDOW_MS
-                        if (canResume) {
-                            recorder.resumeDrive()
-                        } else {
-                            if (ds.isRecording) recorder.stopDrive()
-                            recorder.startDrive(sessionId = currentSessionId)
+                    val ds = recorder.driveState.value
+                    val pMs = recorder.pausedDurationMs()
+                    
+                    var canResume = false
+                    if (ds.isRecording && ds.isPaused) {
+                        if (pMs >= 1L && pMs <= AUTO_RESUME_WINDOW_MS) {
+                            canResume = true
                         }
+                    }
+
+                    if (canResume) {
+                        recorder.resumeDrive()
+                    } else {
+                        if (ds.isRecording) {
+                            recorder.stopDrive()
+                        }
+                        recorder.startDrive(sessionId = currentSessionId)
                     }
                 }
             }
@@ -572,9 +577,8 @@ class CanDataService : Service() {
                 vctExhaustAngle = obdState.vctExhaustAngle,
                 oilLifePct = obdState.oilLifePct,
                 ignCorrCyl1 = obdState.ignCorrCyl1,
-                ignCorrCyl2 = obdState.ignCorrCyl2,
-                ignCorrCyl3 = obdState.ignCorrCyl3,
                 ignCorrCyl4 = obdState.ignCorrCyl4,
+                knockSensorCount = if (obdState.knockSensorCount >= 0) obdState.knockSensorCount else current.knockSensorCount,
                 tirePressLF = if (obdState.tirePressLF >= 0) obdState.tirePressLF else current.tirePressLF,
                 tirePressRF = if (obdState.tirePressRF >= 0) obdState.tirePressRF else current.tirePressRF,
                 tirePressLR = if (obdState.tirePressLR >= 0) obdState.tirePressLR else current.tirePressLR,
@@ -692,11 +696,17 @@ class CanDataService : Service() {
 
         // Knock event tracking (from OBD merges, checked on CAN frame to
         // avoid per-OBD-poll overhead — knock corrections are polled ~every 30s)
-        val kr = minOf(wp.ignCorrCyl1, wp.ignCorrCyl2, wp.ignCorrCyl3, wp.ignCorrCyl4)
+        val kr = minOf(wp.ignCorrCyl1, wp.ignCorrCyl4)
         if (kr < -1.0 && kr != 0.0) {
-            val prevKr = minOf(prev.ignCorrCyl1, prev.ignCorrCyl2, prev.ignCorrCyl3, prev.ignCorrCyl4)
+            val prevKr = minOf(prev.ignCorrCyl1, prev.ignCorrCyl4)
             if (kr != prevKr) {
                 OpenRSDashApp.instance.knockEventCount.update { it + 1 }
+            }
+        }
+        if (wp.knockSensorCount >= 0 && prev.knockSensorCount >= 0 && wp.knockSensorCount > prev.knockSensorCount) {
+            val diff = wp.knockSensorCount - prev.knockSensorCount
+            if (diff > 0 && diff < 100) { // arbitrary sanity limit to avoid jumps
+                OpenRSDashApp.instance.knockEventCount.update { it + diff }
             }
         }
     }
@@ -734,7 +744,7 @@ class CanDataService : Service() {
                 tirePressLF  = -1.0,  tirePressRF  = -1.0,
                 tirePressLR  = -1.0,  tirePressRR  = -1.0,
                 rduTempC     = -99.0, ptuTempC     = -99.0,
-                odometerKm   = -1L,
+                odometerKm   = -1.0,
                 batterySoc   = -1.0,
                 batteryTempC = -99.0, cabinTempC   = -99.0
             )

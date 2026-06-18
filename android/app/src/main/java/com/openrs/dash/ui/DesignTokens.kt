@@ -1,6 +1,11 @@
 package com.openrs.dash.ui
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -15,6 +20,9 @@ object Tokens {
     val AnomalyStripHeight = 18.dp
     val CardGap         = 10.dp
     val SectionGap    = 14.dp
+
+    val navBarPad: Dp
+        @Composable get() = NavBarHeight + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     // ── Card internal padding ───────────────────────────────────────────
     val InnerH        = 12.dp

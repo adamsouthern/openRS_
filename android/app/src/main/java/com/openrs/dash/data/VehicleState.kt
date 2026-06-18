@@ -23,10 +23,8 @@ data class VehicleState(
     val torqueAtTrans: Double = 0.0,
 
     // ── Engine (OBD Mode 1) ─────────────────────────────────
-    val calcLoad: Double = 0.0,            // PID 04: 0-100%
     val shortFuelTrim: Double = 0.0,       // PCM 0xF406 (Ford fast-path 22F4xx): A*100/128 - 100 (%)
     val longFuelTrim: Double = 0.0,        // PCM 0xF407 (Ford fast-path 22F4xx): A*100/128 - 100 (%)
-    val timingAdvance: Double = 0.0,       // PID 0E: -64 to +63.5 degrees
     val fuelRailPressure: Double = 0.0,    // PID 22: 0-5177.3 kPa
     val barometricPressure: Double = 0.0,  // PID 33: 0-255 kPa
     val commandedAfr: Double = 0.0,        // PID 44: 0-2 lambda
@@ -36,7 +34,9 @@ data class VehicleState(
     // ── Engine (OBD Mode 22 — Ford Enhanced) ────────────────
     val chargeAirTempC: Double = -99.0,     // Charge air cooler outlet temp; -99 = not yet polled
     val manifoldChargeTempC: Double = -99.0, // Manifold charge temperature; -99 = not yet polled
-    val octaneAdjustRatio: Double = 0.0,   // Octane adjust ratio (knock learning)
+    val octaneAdjustRatio: Double = 0.0,   // 0x03E8: OAR (-1.0 to 1.0)
+    val calcLoad: Double = 0.0,            // 0xF404: Calculated Engine Load (%)
+    val timingAdvance: Double = 0.0,       // 0xF40E: Timing Advance (deg)
     val catalyticTempC: Double = -99.0,    // Catalytic converter temperature; -99 = not yet polled
 
     // ── AFR / Fueling (Mode 22 via PCM 0x7E0) ─────────────
@@ -57,16 +57,15 @@ data class VehicleState(
 
     // ── Oil (Mode 22 via PCM 0x7E0) ───────────────────────
     val oilLifePct: Double = -1.0,         // 0x054B: Oil life remaining (%)
-    val hpFuelRailPsi: Double = -1.0,      // 0xF422: HP fuel rail pressure (PSI, direct injection)
+    val hpFuelRailPsi: Double = -1.0,      // 0x01F8: HP fuel rail pressure (PSI, direct injection)
 
     // ── Spark / Ignition (Mode 22 via PCM 0x7E0) ──────────
     val sparkAdvance: Double = -1.0,       // 0x116B: spark advance (deg × 0.25); -1 = not yet polled
 
     // ── Ignition Correction (Mode 22 via PCM 0x7E0) ───────
     val ignCorrCyl1: Double = 0.0,         // 0x03EC: Knock correction cyl 1 (deg)
-    val ignCorrCyl2: Double = 0.0,         // 0x03ED: Knock correction cyl 2 (deg)
-    val ignCorrCyl3: Double = 0.0,         // 0x03EE: Knock correction cyl 3 (deg)
     val ignCorrCyl4: Double = 0.0,         // 0x03EF: Knock correction cyl 4 (deg)
+    val knockSensorCount: Int = -1,        // 0x0404: Raw vibration/knock event counter
 
     // ── TPMS (Mode 22 via BCM 0x726) ──────────────────────
     val tirePressLF: Double = -1.0,        // 0x2813: LF pressure (PSI)
@@ -164,7 +163,7 @@ data class VehicleState(
     val ignitionStatus: Int = -1,          // 0x0C8 byte2 bits 3-6: 0=KeyOut..7=Running..9=Cranking
 
     // ── BCM OBD (Mode 22 via BCM 0x726) ────────────────────
-    val odometerKm: Long = -1L,            // 0x360 bytes[3:5] 24-bit, or 0x22DD01 24-bit (once on connect)
+    val odometerKm: Double = -1.0,         // 0x360 bytes[3:5] 24-bit, or 0x22DD01 24-bit (once on connect)
     val batterySoc: Double = -1.0,         // 0x224028: B4 % (start/stop SoC)
     val batteryTempC: Double = -99.0,      // 0x224029: B4-40 °C (12V battery)
     val cabinTempC: Double = -99.0,        // 0x22DD04: (B4×10/9)-45 °C (interior)

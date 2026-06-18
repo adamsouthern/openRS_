@@ -35,9 +35,8 @@ val AVAILABLE_FIELDS = listOf(
     DashCell("lateralG", "number", "LAT G"),
     DashCell("longitudinalG", "number", "LON G"),
     DashCell("ignCorrCyl1", "number", "KR C1"),
-    DashCell("ignCorrCyl2", "number", "KR C2"),
-    DashCell("ignCorrCyl3", "number", "KR C3"),
     DashCell("ignCorrCyl4", "number", "KR C4"),
+    DashCell("knockSensorCount", "number", "KNK CNT"),
     DashCell("afrActual", "number", "AFR"),
     DashCell("shortFuelTrim", "number", "SHORT FT"),
     DashCell("longFuelTrim", "number", "LONG FT"),
@@ -91,9 +90,8 @@ fun resolveValue(vs: VehicleState, prefs: UserPrefs, cell: DashCell): Pair<Strin
         "lateralG" -> "%.2f".format(vs.lateralG) to vs.lateralG
         "longitudinalG" -> "%.2f".format(vs.longitudinalG) to vs.longitudinalG
         "ignCorrCyl1" -> "%.1f\u00B0".format(vs.ignCorrCyl1) to vs.ignCorrCyl1
-        "ignCorrCyl2" -> "%.1f\u00B0".format(vs.ignCorrCyl2) to vs.ignCorrCyl2
-        "ignCorrCyl3" -> "%.1f\u00B0".format(vs.ignCorrCyl3) to vs.ignCorrCyl3
         "ignCorrCyl4" -> "%.1f\u00B0".format(vs.ignCorrCyl4) to vs.ignCorrCyl4
+        "knockSensorCount" -> if (vs.knockSensorCount >= 0) "${vs.knockSensorCount}" to vs.knockSensorCount.toDouble() else "—" to 0.0
         "afrActual" -> {
             if (vs.afrActual > 0) "%.2f".format(vs.afrActual) to vs.afrActual
             else "\u2014 \u2014" to 0.0

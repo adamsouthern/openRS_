@@ -48,7 +48,7 @@ import kotlin.math.roundToInt
 @Composable fun PowerPage(vs: VehicleState, p: UserPrefs) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.NavBarHeight),
+            .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.navBarPad),
         verticalArrangement = Arrangement.spacedBy(CardGap)
     ) {
         PowerPageContent(vs, p)
@@ -169,18 +169,16 @@ import kotlin.math.roundToInt
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     fun krColor(v: Double) = if (v < -1.0) Warn else Ok
-                    val hasData = vs.calcLoad > 0
+                    val hasData = vs.calcLoad > 0 || vs.octaneAdjustRatio != 0.0
 
                     // Animated flash backgrounds for knock events
                     val krBg1 by animateColorAsState(if (vs.ignCorrCyl1 < -1.0) Warn.copy(alpha = 0.08f) else Color.Transparent, tween(400), label = "kr1")
-                    val krBg2 by animateColorAsState(if (vs.ignCorrCyl2 < -1.0) Warn.copy(alpha = 0.08f) else Color.Transparent, tween(400), label = "kr2")
-                    val krBg3 by animateColorAsState(if (vs.ignCorrCyl3 < -1.0) Warn.copy(alpha = 0.08f) else Color.Transparent, tween(400), label = "kr3")
                     val krBg4 by animateColorAsState(if (vs.ignCorrCyl4 < -1.0) Warn.copy(alpha = 0.08f) else Color.Transparent, tween(400), label = "kr4")
+                    val cntBg by animateColorAsState(if (vs.knockSensorCount > 0) Warn.copy(alpha = 0.08f) else Color.Transparent, tween(400), label = "cnt")
 
                     DataCell("KR C1", if (hasData) "${"%.2f".format(vs.ignCorrCyl1)}°" else ph, valueColor = krColor(vs.ignCorrCyl1), modifier = Modifier.weight(1f).background(krBg1, RoundedCornerShape(10.dp)))
-                    DataCell("KR C2", if (hasData) "${"%.2f".format(vs.ignCorrCyl2)}°" else ph, valueColor = krColor(vs.ignCorrCyl2), modifier = Modifier.weight(1f).background(krBg2, RoundedCornerShape(10.dp)))
-                    DataCell("KR C3", if (hasData) "${"%.2f".format(vs.ignCorrCyl3)}°" else ph, valueColor = krColor(vs.ignCorrCyl3), modifier = Modifier.weight(1f).background(krBg3, RoundedCornerShape(10.dp)))
                     DataCell("KR C4", if (hasData) "${"%.2f".format(vs.ignCorrCyl4)}°" else ph, valueColor = krColor(vs.ignCorrCyl4), modifier = Modifier.weight(1f).background(krBg4, RoundedCornerShape(10.dp)))
+                    DataCell("KNK CNT", if (hasData && vs.knockSensorCount >= 0) "${vs.knockSensorCount}" else ph, valueColor = if (vs.knockSensorCount > 0) Warn else Ok, modifier = Modifier.weight(1f).background(cntBg, RoundedCornerShape(10.dp)))
                 }
             }
         }

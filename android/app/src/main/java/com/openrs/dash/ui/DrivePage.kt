@@ -202,7 +202,7 @@ import kotlin.math.roundToInt
     Box(Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().verticalScroll(scrollState)
-                .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.NavBarHeight),
+                .padding(start = PagePad, end = PagePad, top = PagePad, bottom = PagePad + Tokens.navBarPad),
             verticalArrangement = Arrangement.spacedBy(CardGap)
         ) {
             // F7: live session stats strip — visible during active recording
@@ -428,8 +428,18 @@ import kotlin.math.roundToInt
                 }
             }
 
-            SectionLabel("AWD SPLIT")
-            AwdSplitBar(vs)
+            SectionLabel("VITAL TEMPS")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val ph = "—"
+                val oil = if (vs.oilTempC > -90) "${p.displayTemp(vs.oilTempC)}${p.tempLabel}" else ph
+                val cool = if (vs.coolantTempC > -90) "${p.displayTemp(vs.coolantTempC)}${p.tempLabel}" else ph
+                val ptu = if (vs.ptuTempC > -90) "${p.displayTemp(vs.ptuTempC)}${p.tempLabel}" else ph
+                val rdu = if (vs.rduTempC > -90) "${p.displayTemp(vs.rduTempC)}${p.tempLabel}" else ph
+                DataCell("OIL", oil, modifier = Modifier.weight(1f))
+                DataCell("COOL", cool, modifier = Modifier.weight(1f))
+                DataCell("PTU", ptu, modifier = Modifier.weight(1f))
+                DataCell("RDU", rdu, modifier = Modifier.weight(1f))
+            }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DataCell("LAT G",  "${"%.2f".format(vs.lateralG)}g",      modifier = Modifier.weight(1f))
